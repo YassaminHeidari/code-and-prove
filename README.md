@@ -1,0 +1,1 @@
+CodeAndProve writes code and proves it works before it merges.
