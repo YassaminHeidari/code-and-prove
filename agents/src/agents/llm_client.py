@@ -1,0 +1,64 @@
+import logging
+import time
+from dataclasses import dataclass
+
+import anthropic
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MODEL = "claude-haiku-5-5"
+
+
+class TruncatedResponseError(Exception):
+    """The answer was cut off because it reached max_tokens."""
+
+
+@dataclass(frozen=True)
+class LlmResult:
+    text: str
+    stop_reason: str
+    input_tokens: int
+    output_tokens: int
+    latency_ms: float
+
+
+class LlmClient:
+    def __init__(self, model=DEFAULT_MODEL, max_retries=3, timeout_seconds=30.0, sdk_client=None):
+        self._model = model
+        # Tests pass a fake sdk_client. Real code creates the real one.
+        self._sdk = sdk_client or anthropic.Anthropic(max_retries=max_retries, timeout=timeout_seconds)
+
+    def ask(self, prompt: str, max_tokens: int = 1000, system: str | None = None) -> LlmResult:
+        request = {
+            "model": self._model,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if system:
+            request["system"] = system
+
+        start = time.perf_counter()
+        message = self._sdk.messages.create(**request)
+        latency_ms = (time.perf_counter() - start) * 1000
+
+        # Join all text blocks. Skip blocks of other types.
+        text = "".join(block.text for block in message.content if block.type == "text")
+
+        logger.info(
+            "model=%s input_tokens=%d output_tokens=%d latency_ms=%.0f stop_reason=%s",
+            self._model, message.usage.input_tokens, message.usage.output_tokens,
+            latency_ms, message.stop_reason,
+        )
+
+        if message.stop_reason == "max_tokens":
+            raise TruncatedResponseError(
+                f"Answer cut off at max_tokens={max_tokens}. Raise the limit or shorten the task."
+            )
+
+        return LlmResult(
+            text=text,
+            stop_reason=message.stop_reason,
+            input_tokens=message.usage.input_tokens,
+            output_tokens=message.usage.output_tokens,
+            latency_ms=latency_ms,
+        )
