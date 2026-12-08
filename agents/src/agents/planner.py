@@ -1,3 +1,34 @@
+from agents.llm_client import LlmClient
+from pathlib import Path
+
+PLANNER_SYSTEM = """You are a senior software engineer who writes implementation plans for a coding pipeline.
+You never write code. You return exactly one plan by calling the submit_plan tool.
+Rules:
+- Keep each step small: one focused change.
+- Every step lists the only files it may change, and the tests to add or update.
+- Success criteria must be testable.
+- If something in the task is unclear, add it to open_questions. Do not guess.
+- Use file paths exactly as they appear in <repo_files>.
+- Put a code change and its tests in the same step. Never create a step that only reads files or may change nothing."""
+
+
+def make_plan(task: str, repo_root: str, repo_files: list[str], client: LlmClient | None = None) -> dict:
+    client = client or LlmClient()
+    files_xml = "\n".join(
+        f'<file path="{path}">\n{(Path(repo_root) / path).read_text()}\n</file>'
+        for path in repo_files
+    )
+    prompt = f"""<task>
+{task}
+</task>
+
+<repo_files>
+{files_xml}
+</repo_files>
+
+Write the implementation plan for the task above."""
+    return client.ask_with_tool(prompt, submit_plan_tool, system=PLANNER_SYSTEM)
+
 submit_plan_tool = {
     "name": "submit_plan",
     "description": "Submit the implementation plan for the coding task. Call it exactly once, with the complete plan.",

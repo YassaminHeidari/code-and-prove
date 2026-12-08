@@ -1,3 +1,4 @@
+from json import tool
 import logging
 import time
 from dataclasses import dataclass
@@ -27,6 +28,34 @@ class LlmClient:
         self._model = model
         # Tests pass a fake sdk_client. Real code creates the real one.
         self._sdk = sdk_client or anthropic.Anthropic(max_retries=max_retries, timeout=timeout_seconds)
+
+    def ask_with_tool(self, prompt: str, tool: dict, max_tokens: int = 2000, system: str | None = None) -> dict:
+        request = {
+            "model": self._model,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": prompt}],
+            "tools": [tool],
+            "tool_choice": {"type": "tool", "name": tool["name"]},     # force this tool
+        }
+        if system:
+            request["system"] = system
+
+        start = time.perf_counter()
+        message = self._sdk.messages.create(**request)
+        latency_ms = (time.perf_counter() - start) * 1000
+        logger.info(
+            "model=%s input_tokens=%d output_tokens=%d latency_ms=%.0f stop_reason=%s",
+            self._model, message.usage.input_tokens, message.usage.output_tokens,
+            latency_ms, message.stop_reason,
+        )
+
+        if message.stop_reason == "max_tokens":
+            raise TruncatedResponseError(f"Tool input cut off at max_tokens={max_tokens}.")
+
+        for block in message.content:
+            if block.type == "tool_use" and block.name == tool["name"]:
+                return block.input
+        raise ValueError(f"Claude did not call the {tool['name']} tool.")
 
     def ask(self, prompt: str, max_tokens: int = 1000, system: str | None = None) -> LlmResult:
         request = {
@@ -62,3 +91,4 @@ class LlmClient:
             output_tokens=message.usage.output_tokens,
             latency_ms=latency_ms,
         )
+
