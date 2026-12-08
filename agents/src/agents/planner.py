@@ -11,24 +11,6 @@ Rules:
 - Use file paths exactly as they appear in <repo_files>.
 - Put a code change and its tests in the same step. Never create a step that only reads files or may change nothing."""
 
-
-def make_plan(task: str, repo_root: str, repo_files: list[str], client: LlmClient | None = None) -> dict:
-    client = client or LlmClient()
-    files_xml = "\n".join(
-        f'<file path="{path}">\n{(Path(repo_root) / path).read_text()}\n</file>'
-        for path in repo_files
-    )
-    prompt = f"""<task>
-{task}
-</task>
-
-<repo_files>
-{files_xml}
-</repo_files>
-
-Write the implementation plan for the task above."""
-    return client.ask_with_tool(prompt, submit_plan_tool, system=PLANNER_SYSTEM)
-
 submit_plan_tool = {
     "name": "submit_plan",
     "description": "Submit the implementation plan for the coding task. Call it exactly once, with the complete plan.",
@@ -83,3 +65,45 @@ submit_plan_tool = {
         "required": ["spec", "success_criteria", "open_questions", "steps"],
     },
 }
+
+def make_plan(task: str, repo_root: str, repo_files: list[str], client: LlmClient | None = None) -> dict:
+    client = client or LlmClient()
+    files_xml = "\n".join(
+        f'<file path="{path}">\n{(Path(repo_root) / path).read_text()}\n</file>'
+        for path in repo_files
+    )
+    prompt = f"""<task>
+{task}
+</task>
+
+<repo_files>
+{files_xml}
+</repo_files>
+
+Write the implementation plan for the task above."""
+    return client.ask_with_tool(prompt, submit_plan_tool, system=PLANNER_SYSTEM)
+
+
+def validate_plan(plan: dict, allowed_files: list[str]) -> list[str]:
+    """Check a plan with simple rules. Return a list of problems; an empty list means it passed."""
+    problems = []
+    steps = plan.get("steps", [])
+
+    if not steps:
+        problems.append("The plan has no steps.")
+
+    for number, step in enumerate(steps, start=1):
+        files = step.get("files", [])
+
+        # Check 2: only allowed files
+        for path in files:
+            if path not in allowed_files:
+                problems.append(f"Step {number}: file '{path}' is not in the allowed files.")
+
+        # Check 3: tests need a test file
+        has_test_file = any(path.startswith("tests/") for path in files)
+        if step.get("tests") and not has_test_file:
+            problems.append(f"Step {number}: it lists tests, but no test file is in its files.")
+
+    return problems
+
