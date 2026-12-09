@@ -4,6 +4,40 @@ import pytest
 
 from agents.llm_client import LlmClient, TruncatedResponseError
 
+PLAN_TOOL = {"name": "submit_plan", "description": "Submit a plan.", "input_schema": {"type": "object"}}
+
+
+def fake_tool_response(tool_input, name="submit_plan", stop_reason="tool_use"):
+    return SimpleNamespace(
+        content=[SimpleNamespace(type="tool_use", name=name, input=tool_input)],
+        stop_reason=stop_reason,
+        usage=SimpleNamespace(input_tokens=10, output_tokens=20),
+    )
+
+
+def test_ask_with_tool_returns_the_tool_input():
+    client, _ = make_client(fake_tool_response({"spec": "Add RESTAURANT"}))
+    assert client.ask_with_tool("Plan it", PLAN_TOOL) == {"spec": "Add RESTAURANT"}
+
+
+def test_ask_with_tool_forces_the_tool():
+    client, messages = make_client(fake_tool_response({}))
+    client.ask_with_tool("Plan it", PLAN_TOOL)
+    assert messages.last_kwargs["tools"] == [PLAN_TOOL]
+    assert messages.last_kwargs["tool_choice"] == {"type": "tool", "name": "submit_plan"}
+
+
+def test_ask_with_tool_raises_when_no_tool_call():
+    client, _ = make_client(fake_response("I will not use the tool"))
+    with pytest.raises(ValueError):
+        client.ask_with_tool("Plan it", PLAN_TOOL)
+
+
+def test_ask_with_tool_raises_when_truncated():
+    client, _ = make_client(fake_tool_response({"spec": "Add"}, stop_reason="max_tokens"))
+    with pytest.raises(TruncatedResponseError):
+        client.ask_with_tool("Plan it", PLAN_TOOL)
+
 
 class FakeMessages:
     def __init__(self, response):

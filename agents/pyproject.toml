@@ -22,4 +22,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
 ]
+[tool.coverage.run]
+omit = ["src/agents/hello_claude.py", "src/agents/try_planner.py"]

@@ -9,7 +9,8 @@ Rules:
 - Success criteria must be testable.
 - If something in the task is unclear, add it to open_questions. Do not guess.
 - Use file paths exactly as they appear in <repo_files>.
-- Put a code change and its tests in the same step. Never create a step that only reads files or may change nothing."""
+- Put a code change and its tests in the same step. Never create a step that only reads files or may change nothing.
+- In success criteria and tests, describe what is checked, but do not calculate expected values yourself. Write "the premium for RESTAURANT uses its base price of 900", not "returns 1600"."""
 
 submit_plan_tool = {
     "name": "submit_plan",
@@ -50,7 +51,7 @@ submit_plan_tool = {
                         "files": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Paths of the only files this step may change.",
+                            "description": "Paths of the only files this step may change. If the step adds or changes tests, include the test file here too.",
                         },
                         "tests": {
                             "type": "array",
@@ -104,6 +105,11 @@ def validate_plan(plan: dict, allowed_files: list[str]) -> list[str]:
         has_test_file = any(path.startswith("tests/") for path in files)
         if step.get("tests") and not has_test_file:
             problems.append(f"Step {number}: it lists tests, but no test file is in its files.")
+
+        # Check 4: a code change needs tests
+        changes_code = any(not path.startswith("tests/") for path in files)
+        if changes_code and not step.get("tests"):
+            problems.append(f"Step {number}: it changes code but lists no tests.")
 
     return problems
 
