@@ -1,5 +1,10 @@
+import json
 from agents.llm_client import LlmClient
 from pathlib import Path
+
+
+class PlanRejectedError(Exception):
+    pass
 
 PLANNER_SYSTEM = """You are a senior software engineer who writes implementation plans for a coding pipeline.
 You never write code. You return exactly one plan by calling the submit_plan tool.
@@ -10,7 +15,8 @@ Rules:
 - If something in the task is unclear, add it to open_questions. Do not guess.
 - Use file paths exactly as they appear in <repo_files>.
 - Put a code change and its tests in the same step. Never create a step that only reads files or may change nothing.
-- In success criteria and tests, describe what is checked, but do not calculate expected values yourself. Write "the premium for RESTAURANT uses its base price of 900", not "returns 1600"."""
+- In success criteria and tests, describe what is checked, but do not calculate expected values yourself. Write "the premium for RESTAURANT uses its base price of 900", not "returns 1600".
+- If there is a <previous_plan> with <problems>, fix only those problems and keep the rest of the plan."""
 
 submit_plan_tool = {
     "name": "submit_plan",
@@ -67,8 +73,20 @@ submit_plan_tool = {
     },
 }
 
-def make_plan(task: str, repo_root: str, repo_files: list[str], client: LlmClient | None = None) -> dict:
+def make_plan(task: str, repo_root: str, repo_files: list[str], client: LlmClient | None = None,
+              previous_plan: dict | None = None, problems: list[str] | None = None) -> dict:
     client = client or LlmClient()
+    retry_xml = ""
+    if previous_plan is not None:
+        problems_text = "\n".join(f"- {problem}" for problem in problems or [])
+        retry_xml = f"""
+<previous_plan>
+{json.dumps(previous_plan, indent=2)}
+</previous_plan>
+<problems>
+{problems_text}
+</problems>
+"""
     files_xml = "\n".join(
         f'<file path="{path}">\n{(Path(repo_root) / path).read_text()}\n</file>'
         for path in repo_files
@@ -80,10 +98,9 @@ def make_plan(task: str, repo_root: str, repo_files: list[str], client: LlmClien
 <repo_files>
 {files_xml}
 </repo_files>
-
+{retry_xml}
 Write the implementation plan for the task above."""
     return client.ask_with_tool(prompt, submit_plan_tool, system=PLANNER_SYSTEM)
-
 
 def validate_plan(plan: dict, allowed_files: list[str]) -> list[str]:
     """Check a plan with simple rules. Return a list of problems; an empty list means it passed."""
@@ -113,3 +130,14 @@ def validate_plan(plan: dict, allowed_files: list[str]) -> list[str]:
 
     return problems
 
+def plan_with_retries(task, repo_root, repo_files, client: LlmClient | None = None, max_attempts=3) -> dict:
+    previous_plan = None
+    problems = None
+    for _ in range(max_attempts):
+        plan = make_plan(task, repo_root, repo_files, client=client,
+                         previous_plan=previous_plan, problems=problems)
+        problems = validate_plan(plan, repo_files)
+        if not problems:
+            return plan
+        previous_plan = plan
+    raise PlanRejectedError(problems)

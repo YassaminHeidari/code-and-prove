@@ -1,7 +1,8 @@
-from types import SimpleNamespace
+import pytest
 
+from types import SimpleNamespace
 from agents.llm_client import LlmClient
-from agents.planner import make_plan, validate_plan
+from agents.planner import make_plan, validate_plan, PlanRejectedError, plan_with_retries
 
 def test_make_plan_sends_task_and_file_contents(tmp_path):
     (tmp_path / "quotes").mkdir()
@@ -45,6 +46,33 @@ def good_plan():
         ],
     }
 
+def bad_plan():
+    plan = good_plan()
+    plan["steps"][0]["tests"] = []        # code change without tests (like run 9)
+    return plan
+
+
+def fake_client(plans, prompts):
+    """A client whose fake SDK returns the plans in order and saves each prompt."""
+    class FakeMessages:
+        def create(self, **kwargs):
+            prompts.append(kwargs["messages"][0]["content"])
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="tool_use", name="submit_plan", input=plans.pop(0))],
+                stop_reason="tool_use",
+                usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+            )
+    return LlmClient(sdk_client=SimpleNamespace(messages=FakeMessages()))
+
+
+def make_repo(tmp_path):
+    """make_plan reads the files, so they must exist."""
+    (tmp_path / "quotes").mkdir()
+    (tmp_path / "tests").mkdir()
+    for path in ALLOWED:
+        (tmp_path / path).write_text("# file")
+    return str(tmp_path)
+
 
 def test_good_plan_has_no_problems():
     assert validate_plan(good_plan(), ALLOWED) == []
@@ -76,3 +104,29 @@ def test_code_change_without_tests_is_a_problem():
     plan["steps"][0]["tests"] = []                 # like run 4, step 1
     problems = validate_plan(plan, ALLOWED)
     assert any("lists no tests" in p for p in problems)
+
+
+def test_good_first_plan_is_returned_after_one_call(tmp_path):
+    prompts = []
+    client = fake_client([good_plan()], prompts)
+    repo_root = make_repo(tmp_path)
+    plan = plan_with_retries("Add RESTAURANT", repo_root, ALLOWED, client=client)
+    assert plan == good_plan()
+    assert len(prompts) == 1
+
+def test_bad_plan_is_retried_with_its_problems(tmp_path):
+    prompts = []
+    client = fake_client([bad_plan(), good_plan()], prompts)
+    repo_root = make_repo(tmp_path)
+    plan = plan_with_retries("Add RESTAURANT", repo_root, ALLOWED, client=client)
+    assert plan == good_plan()
+    assert len(prompts) == 2
+    assert "<problems>" not in prompts[0]
+    assert "lists no tests" in prompts[1]
+
+def test_three_bad_plans_raise_plan_rejected_error(tmp_path):
+    prompts = []
+    client = fake_client([bad_plan(), bad_plan(), bad_plan()], prompts)
+    repo_root = make_repo(tmp_path)
+    with pytest.raises(PlanRejectedError):
+        plan_with_retries("Add RESTAURANT", repo_root, ALLOWED, client=client)
