@@ -24,9 +24,29 @@ Task: "Add a new business type, RESTAURANT, with a base price of $900." Model: c
 | `validate_plan` | (not built yet) | (not built yet) | No problems |
 | Math in the plan | n/a | Criteria said 1100 and 1600; tests said 1600 (correct) | Said **1400** (wrong: 900 + 500 + 200 = 1600) |
 
+## Results (Dec 9 and 10, 2026)
+
+Same task and model. Prompt changes: run 4 added the rule "describe what each test checks, but do not calculate expected values". Run 5 added gate check 4 (code change without tests). Run 8 added to the `files` description: "If the step adds or changes tests, include the test file here too."
+
+| | Run 4 | Run 5 | Run 6 | Run 7 | Run 8 | Run 9 | Run 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Prompt | No-numbers rule | Same | Same | Same | + test file in `files` | Same | Same |
+| Steps | Not recorded | Not recorded | Not recorded | Not recorded | 1 | 2 | 1 |
+| Code and tests in the same step | No | Not recorded | Not recorded | Not recorded | Yes | No | Yes |
+| Test file missing from `files` | Not recorded | Yes | Yes | Yes | No | No | No |
+| Input / output tokens | Not recorded | Not recorded | Not recorded | Not recorded | 1,936 / 808 | 1,936 / 806 | 1,936 / 692 |
+| Latency | Not recorded | Not recorded | Not recorded | Not recorded | 3.5 s | 3.4 s | 2.8 s |
+| `validate_plan` | Check 4 not built yet | Missing test file | Missing test file | Missing test file | No problems | "Step 1 changes code but lists no tests" | No problems |
+| Logic | Wrong: "minimum applies to RESTAURANT" (900 > 500, so it cannot) | Same error | Correct | Correct | Correct | Correct | Spec says the tests cover the minimum floor; 900 > 500, so they cannot |
+| Wrong numbers | No | No | No | No | No | No | No |
+
 ## Lessons
 
 - Giving the planner the file **contents** (about 700 more input tokens) made the plan smaller, correct in structure, and faster to produce.
 - The **same prompt** gave a correct number in run 2 and a wrong one in run 3. Model output is not deterministic.
 - `validate_plan` checks **structure** (paths, tests, steps), not **math**. Wrong expected values need a judge or the hidden tests.
 - Idea to try: tell the planner to describe what each test checks, but not to compute expected values.
+- The no-numbers rule worked: no wrong expected values in runs 4 to 10.
+- The test file was missing from `files` in 3 of 3 runs (5 to 7). After the `files` description change, it was missing in 0 of 3 (8 to 10).
+- Code and tests were split in 1 of 3 runs (run 9). The gate caught it. A retry loop could send the problem back to the planner.
+- The minimum-premium logic error came back in a weaker form (run 10). The gate cannot see it. This needs a judge or hidden tests.
