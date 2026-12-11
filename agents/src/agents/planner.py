@@ -1,7 +1,8 @@
 import json
 from agents.llm_client import LlmClient
 from pathlib import Path
-
+import logging
+logger = logging.getLogger(__name__)
 
 class PlanRejectedError(Exception):
     pass
@@ -133,10 +134,11 @@ def validate_plan(plan: dict, allowed_files: list[str]) -> list[str]:
 def plan_with_retries(task, repo_root, repo_files, client: LlmClient | None = None, max_attempts=3) -> dict:
     previous_plan = None
     problems = None
-    for _ in range(max_attempts):
+    for attempt in range(max_attempts):
         plan = make_plan(task, repo_root, repo_files, client=client,
                          previous_plan=previous_plan, problems=problems)
         problems = validate_plan(plan, repo_files)
+        logger.info("Planner attempt %d of %d: %d problems", attempt + 1, max_attempts, len(problems))
         if not problems:
             return plan
         previous_plan = plan
