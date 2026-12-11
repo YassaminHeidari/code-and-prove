@@ -1,0 +1,1 @@
+Add optional add-on coverages to calculate_premium with a new add_ons parameter (a list of names). "flood" adds 15% of the base price, and "cyber" adds a flat $300. Add-ons are added after the minimum premium check. An unknown add-on name raises ValueError. Existing calls without add-ons must keep working.

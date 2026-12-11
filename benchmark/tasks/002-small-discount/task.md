@@ -1,0 +1,1 @@
+Give businesses with 3 or fewer employees a 10% discount on the premium. Apply the discount before the minimum premium check.

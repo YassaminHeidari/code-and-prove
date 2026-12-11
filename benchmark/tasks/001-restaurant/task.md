@@ -1,0 +1,1 @@
+Add a new business type, RESTAURANT, with a base price of $900.
