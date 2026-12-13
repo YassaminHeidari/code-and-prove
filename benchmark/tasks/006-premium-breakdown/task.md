@@ -1,0 +1,1 @@
+Add a function premium_breakdown(business_type, yearly_revenue, employees) that returns an object with the fields base_price, revenue_part, employee_part, minimum_applied and total. Refactor calculate_premium to use premium_breakdown, so the premium is calculated in only one place. All existing results must stay the same.

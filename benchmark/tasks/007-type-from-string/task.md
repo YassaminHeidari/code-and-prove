@@ -1,0 +1,1 @@
+Let calculate_premium also accept the business type as a string, for example "bakery". The name is case-insensitive. An unknown name raises ValueError, and the error message contains the unknown name. Calls with a BusinessType must keep working.

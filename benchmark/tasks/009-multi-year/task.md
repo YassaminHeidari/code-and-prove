@@ -1,0 +1,1 @@
+Add a function calculate_multi_year_premium(business_type, yearly_revenue, employees, years) for a quote that covers 1 to 5 years. Each year after the first gets a 5% loyalty discount on top of the year before (compounding), but the discount in any year is never more than 15%. Round only the final total to 2 decimals. years outside 1 to 5 raises ValueError.

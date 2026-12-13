@@ -1,0 +1,1 @@
+Refactor the pricing constants into a frozen dataclass PricingConfig with the fields employee_rate, revenue_rate and minimum_premium, using the current values as defaults. Give calculate_premium an optional config parameter. With the default config, every result must stay exactly the same as today.
