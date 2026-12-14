@@ -22,7 +22,7 @@ try:
         task="Add a new business type, RESTAURANT, with a base price of $900.",
         repo_root=str(REPO_ROOT),
         repo_files=FILES,
-        client=LlmClient(),
+        client=LlmClient(stage="planner"),
     )
     print(json.dumps(plan, indent=2))
     print("Plan accepted.")

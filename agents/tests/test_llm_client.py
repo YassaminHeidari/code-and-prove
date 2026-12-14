@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -97,3 +98,10 @@ def test_uses_the_max_tokens_given():
     client, messages = make_client(fake_response("ok"))
     client.ask("Plan this task", max_tokens=1234)
     assert messages.last_kwargs["max_tokens"] == 1234
+
+def test_log_line_has_stage(caplog):
+    caplog.set_level(logging.INFO)
+    fake_sdk = SimpleNamespace(messages=FakeMessages(fake_response("Hello", input_tokens=12, output_tokens=3)))
+    client = LlmClient(sdk_client=fake_sdk, stage="planner")
+    client.ask("hi")
+    assert "stage=planner" in caplog.text

@@ -24,10 +24,28 @@ class LlmResult:
 
 
 class LlmClient:
-    def __init__(self, model=DEFAULT_MODEL, max_retries=3, timeout_seconds=30.0, sdk_client=None):
+    def __init__(self, model=DEFAULT_MODEL, max_retries=3, timeout_seconds=30.0, sdk_client=None, stage: str = "unknown"):
         self._model = model
         # Tests pass a fake sdk_client. Real code creates the real one.
         self._sdk = sdk_client or anthropic.Anthropic(max_retries=max_retries, timeout=timeout_seconds)
+        self._stage = stage
+
+
+    def _log_call(self, message, latency_ms: float) -> None:
+        usage = message.usage
+        logger.info(
+            "stage=%s model=%s returned_model=%s input_tokens=%d output_tokens=%d "
+            "cache_read=%d cache_write=%d latency_ms=%.0f stop_reason=%s",
+            self._stage,
+            self._model,
+            getattr(message, "model", None),
+            usage.input_tokens,
+            usage.output_tokens,
+            getattr(usage, "cache_read_input_tokens", None) or 0,
+            getattr(usage, "cache_creation_input_tokens", None) or 0,
+            latency_ms,
+            message.stop_reason,
+        )
 
     def ask_with_tool(self, prompt: str, tool: dict, max_tokens: int = 2000, system: str | None = None) -> dict:
         request = {
@@ -43,11 +61,7 @@ class LlmClient:
         start = time.perf_counter()
         message = self._sdk.messages.create(**request)
         latency_ms = (time.perf_counter() - start) * 1000
-        logger.info(
-            "model=%s input_tokens=%d output_tokens=%d latency_ms=%.0f stop_reason=%s",
-            self._model, message.usage.input_tokens, message.usage.output_tokens,
-            latency_ms, message.stop_reason,
-        )
+        self._log_call(message, latency_ms)
 
         if message.stop_reason == "max_tokens":
             raise TruncatedResponseError(f"Tool input cut off at max_tokens={max_tokens}.")
@@ -73,11 +87,7 @@ class LlmClient:
         # Join all text blocks. Skip blocks of other types.
         text = "".join(block.text for block in message.content if block.type == "text")
 
-        logger.info(
-            "model=%s input_tokens=%d output_tokens=%d latency_ms=%.0f stop_reason=%s",
-            self._model, message.usage.input_tokens, message.usage.output_tokens,
-            latency_ms, message.stop_reason,
-        )
+        self._log_call(message, latency_ms)
 
         if message.stop_reason == "max_tokens":
             raise TruncatedResponseError(
