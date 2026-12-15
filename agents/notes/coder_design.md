@@ -161,3 +161,4 @@ A fake SDK returns a list of answers in order.
 - Later: send a failed step back to the planner with the reason (replan), with the same retry pattern as `plan_with_retries`.
 - How large is the token budget per task? Set it from real runs.
 - How well does the test-edit check tell new tests apart from changed ones? Decide after real runs whether it should stop the run.
+- New folders: `write_file` creates files only in existing folders. `validate_plan` should reject plans whose files need a new folder (check 5). If real tasks need new folders, design a separate, bounded folder-creation tool later.
