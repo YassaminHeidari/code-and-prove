@@ -19,9 +19,9 @@ task.md ──► Planner ──► validate_plan (gate) ──► Coder ──�
 | Planner | Reads the task and the repo files, and returns a structured plan | Built |
 | Gate (`validate_plan`) | Checks the plan's structure with rules in code (4 checks) | Built |
 | Retry loop | Sends gate problems back to the planner, up to 3 attempts | Built, unit-tested |
-| Coder | Changes the code, step by step, following the plan | Next |
-| Visible tests | Runs the repo's own tests after each step | Next |
-| Hidden tests | Prove the result. The agents never see them | 3 tasks written |
+| Coder | Changes the code, step by step, following the plan | Designed (`agents/notes/coder_design.md`); path-safety checks built |
+| Visible tests | The orchestrator runs the repo's own tests after the last step | Next |
+| Hidden tests | Prove the result. The agents never see them | 10 tasks written |
 | LLM judge | Catches logic errors that code rules cannot see | Planned |
 | Control plane (Java, Spring Boot) | Runs the pipeline, stores runs, and shows results | Skeleton only |
 
@@ -30,16 +30,17 @@ task.md ──► Planner ──► validate_plan (gate) ──► Coder ──�
 ```
 code-and-prove/
 ├── .env.example                  empty template (.env is gitignored)
+├── AGENTS.md                     rules for coding agents in this repo
 ├── control-plane/                Java 21, Spring Boot, Gradle
 │   └── HelloClaude.java          first Claude call in Java (anthropic-java 3.15.0)
 ├── agents/                       Python 3.15, uv
-│   ├── src/agents/               LlmClient, planner, gate, retry loop
-│   ├── tests/                    pytest: 18 core tests + 21 practice tests
-│   ├── practice/                 Python exercises (days 1 to 3)
-│   └── notes/planner_prompt_draft.md
+│   ├── src/agents/               LlmClient, planner, gate, retry loop, coder path checks
+│   ├── tests/                    pytest (core and practice tests)
+│   ├── practice/                 Python exercises (days 1 to 5, and a combined benchmark report)
+│   └── notes/                    planner_prompt_draft.md, coder_design.md
 └── benchmark/
     ├── target-repo/              small quotes app the agents will change
-    └── tasks/001 to 003/         task.md + hidden_test.py
+    └── tasks/001 to 010/         task.md + hidden_test.py
 ```
 
 ## What is built
@@ -47,7 +48,8 @@ code-and-prove/
 **LlmClient** (`agents/src/agents/llm_client.py`) is the only place that calls Claude. Agents never use the SDK directly.
 
 - Model `claude-haiku-5-5`, `max_retries=3`, `timeout_seconds=30`.
-- `ask` returns the text and logs model, tokens, latency, and stop reason.
+- `ask` returns the text; `ask_with_tool` (next bullet) returns the tool input.
+- Every call logs the stage (planner, coder, judge), the requested and the returned model id, input and output tokens, cache read and write tokens, latency, and stop reason.
 - `ask_with_tool` forces one tool with `tool_choice` and returns the tool input as a dict.
 - `stop_reason == "max_tokens"` raises `TruncatedResponseError`, so a cut-off plan is never used.
 - Tests inject `sdk_client`. No test calls the API.
@@ -63,15 +65,24 @@ code-and-prove/
 
 **Retry loop** (`plan_with_retries`) allows 3 attempts and logs each one (`Planner attempt 2 of 3: 1 problems`). After three bad plans it raises `PlanRejectedError`. A rejected plan never reaches the next stage.
 
+**Coder path safety** (`coder_paths.py`) is the first built part of the coder. `check_path_shape` rejects empty and absolute paths and any `..` part. `is_protected` blocks agent and CI config (`.claude/`, `.cursor/`, `.vscode/`, `.github/workflows/`), matched by whole path parts and case-insensitively. `check_writable` rejects writes through symlinks, into folders that do not exist, outside the work copy, to protected paths, and to files outside the current step's allowed list. `write_text_safely` checks and writes in one call with `O_NOFOLLOW`.
+
 The benchmark target is `quotes/calculator.py`: an insurance premium from business type, revenue, and employees, with a minimum premium. Hidden tests:
 
 | Task | Change |
 | --- | --- |
-| 001 RESTAURANT | New type with a base price of 900 |
+| 001 restaurant | New type with a base price of 900 |
 | 002 small discount | 10% for 3 or fewer employees, applied before the minimum |
 | 003 add-ons | Flood and cyber add-ons, a new parameter, validation, and backward compatibility |
+| 004 revenue limit | Reject revenue above $50M; a boundary test |
+| 005 pricing config | Design change: constants into a frozen dataclass; existing tests already pass |
+| 006 premium breakdown | Design change: one source of truth for the calculation |
+| 007 type from string | Case-insensitive names, and a clear error for unknown names |
+| 008 max employees | Exact answer, checked against a brute-force solution on 300 random inputs |
+| 009 multi-year | Compounding discounts with a 15% cap |
+| 010 quote history | A new module with IDs, immutable records and `None` handling |
 
-Each hidden test file fails on the current code. Guard tests, which pass before and after the change, are marked as guards.
+Every hidden test file was checked against a reference solution: it fails on the unchanged code (except marked guard tests) and passes on a correct change.
 
 ## Measured results
 
@@ -104,8 +115,7 @@ uv run pytest
 uv run pytest --cov=agents --cov-report=term-missing
 ```
 
-39 tests: 18 core (9 `LlmClient`, 9 planner, including the retry loop against a fake SDK) and 21 practice tests. Coverage on the core modules was 99% on Dec 9.
-
+`uv run pytest` runs the core tests (LlmClient, planner, retry loop, coder path checks) and the practice tests. No test calls the API.
 Live calls (they spend tokens):
 
 ```bash
@@ -137,9 +147,11 @@ cd control-plane
 
 | Next | Why |
 | --- | --- |
-| Benchmark tasks 4 to 10 | Harder tasks should trigger real retries and show the gate's value |
-| Coder agent | Turns a plan into code changes |
-| Runner | Applies changes, runs the visible tests, then the hidden tests, and produces a pass rate |
-| LLM judge | Catches logic errors that rules cannot |
+| Coder agent | Turns a plan into code changes, following `agents/notes/coder_design.md` |
+| Runner | Runs the visible tests, then the hidden tests, and produces a pass rate |
+| LLM judge (Opus, fresh context) | Catches logic errors that rules cannot; measured on planted-bug tasks |
+| Model per stage | Haiku plans, Sonnet codes, Opus judges; cost per stage in the logs |
+| Single-agent baseline | Proves whether the extra agents add value |
+| Batch mode | Planner and judge calls through the Message Batches API at half price; the coder stays live |
+| MCP server | Lets Claude run the benchmark and read results |
 | Control plane | Runs the pipeline, stores results, and shows the Java and Spring Boot side |
-| Benchmark report | One table: pass rate, retries, tokens, and cost per task |
