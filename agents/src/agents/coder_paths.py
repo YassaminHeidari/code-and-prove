@@ -1,5 +1,6 @@
-from pathlib import PurePosixPath
-
+from importlib.resources import path
+from pathlib import Path, PurePosixPath
+import os
 
 class PathRejectedError(Exception):
     """A tool path breaks a safety rule. The message is safe to show to the model."""
@@ -31,3 +32,39 @@ def is_protected(relative: PurePosixPath) -> bool:
         if parts[:len(prefix)] == list(prefix):
             return True
     return False
+
+def check_writable(work_root: Path, path: str, allowed_files: list[str]) -> Path:
+    """Return the real path to write to, or raise PathRejectedError.
+    Follows rule 4 of the coder design note."""
+    relative = check_path_shape(path)
+    allowed = {str(check_path_shape(p)) for p in allowed_files}   # normalize the plan's paths
+    root = work_root.resolve()
+
+    target = root / relative
+    if target.is_symlink():
+        raise PathRejectedError(f"Writing through a symlink is not allowed: {path}")
+
+    try:
+        parent = target.parent.resolve(strict=True)
+    except FileNotFoundError as error:
+        raise PathRejectedError(f"The folder does not exist: {path}") from error
+    if not parent.is_relative_to(root):
+        raise PathRejectedError(f"The path is outside the work copy: {path}")
+
+    final = parent / target.name
+    if is_protected(PurePosixPath(final.relative_to(root).as_posix())):
+        raise PathRejectedError(f"Protected paths cannot be changed: {path}")
+    if str(relative) not in allowed:                                  # one check, normalized
+        raise PathRejectedError(f"Not in this step's allowed files: {path}")
+    return final
+
+def write_text_safely(work_root: Path, path: str, content: str, allowed_files: list[str]) -> Path:
+    final = check_writable(work_root, path, allowed_files)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    try:
+        fd = os.open(final, flags, 0o644)
+    except OSError as error:
+        raise PathRejectedError(f"The file changed during the write: {path}") from error
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        file.write(content)
+    return final

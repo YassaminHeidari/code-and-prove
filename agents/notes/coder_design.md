@@ -90,6 +90,7 @@ For each step:
    4. Build the final target as the resolved parent plus the file name, and check that it is inside the work copy.
    5. Reject it if `is_protected` is true for the final target.
    6. Reject it unless it is in the **current** step's `files`, even if earlier steps changed other files.
+    **Known limit (time of check vs. time of use):** `write_text_safely` checks and writes in one call and opens the file with `O_NOFOLLOW`, so a symlink placed at the file itself is refused. A parent folder swapped between the check and the open is not fully prevented. The risk is low because the work copy is private to one run and tool calls run one at a time; the sandbox (later) removes it.
 
 5. **Read check:** `check_readable(path)` is used by `read_file`. In order:
    1. `check_path_shape(path)`.
