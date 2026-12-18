@@ -105,3 +105,15 @@ def test_log_line_has_stage(caplog):
     client = LlmClient(sdk_client=fake_sdk, stage="planner")
     client.ask("hi")
     assert "stage=planner" in caplog.text
+
+def test_default_sdk_gets_retries_and_timeout(monkeypatch):
+    saved_kwargs = {}
+
+    class FakeAnthropic:
+        def __init__(self, **kwargs):
+            saved_kwargs.update(kwargs)
+
+    monkeypatch.setattr("anthropic.Anthropic", FakeAnthropic)
+    LlmClient(max_retries=5, timeout_seconds=12.0)
+    assert saved_kwargs["max_retries"] == 5
+    assert saved_kwargs["timeout"] == 12.0
