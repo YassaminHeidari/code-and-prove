@@ -1,4 +1,4 @@
-from importlib.resources import path
+from os import error, path
 from pathlib import Path, PurePosixPath
 import os
 
@@ -57,6 +57,28 @@ def check_writable(work_root: Path, path: str, allowed_files: list[str]) -> Path
     if str(relative) not in allowed:                                  # one check, normalized
         raise PathRejectedError(f"Not in this step's allowed files: {path}")
     return final
+
+MAX_READ_BYTES = 100 * 1024
+
+def check_readable(work_root: Path, path: str) -> Path:
+    
+    relative = check_path_shape(path)
+    root = work_root.resolve()
+    try:
+        target = (root / relative).resolve(strict=True)
+    except FileNotFoundError as error:
+        raise PathRejectedError(f"File not found: {path}") from error
+    except OSError as error:
+        raise PathRejectedError(f"Cannot resolve the path: {path}") from error
+    if not target.is_relative_to(root):
+        raise PathRejectedError(f"The path is outside the work copy: {path}")
+    if is_protected(PurePosixPath(target.relative_to(root).as_posix())):
+        raise PathRejectedError(f"Protected paths cannot be read: {path}")
+    if not target.is_file():
+        raise PathRejectedError(f"Not a file: {path}")
+    if target.stat().st_size > MAX_READ_BYTES:
+        raise PathRejectedError(f"File too large: {path}")
+    return target
 
 def write_text_safely(work_root: Path, path: str, content: str, allowed_files: list[str]) -> Path:
     final = check_writable(work_root, path, allowed_files)
