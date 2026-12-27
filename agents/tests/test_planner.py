@@ -2,7 +2,7 @@ import pytest
 
 from types import SimpleNamespace
 from agents.llm_client import LlmClient
-from agents.planner import make_plan, validate_plan, PlanRejectedError, plan_with_retries
+from agents.planner import make_plan, validate_plan, PlanRejectedError, plan_with_retries, with_canonical_paths
 
 def test_make_plan_sends_task_and_file_contents(tmp_path):
     (tmp_path / "quotes").mkdir()
@@ -74,35 +74,35 @@ def make_repo(tmp_path):
     return str(tmp_path)
 
 
-def test_good_plan_has_no_problems():
-    assert validate_plan(good_plan(), ALLOWED) == []
+def test_good_plan_has_no_problems(tmp_path):
+    assert validate_plan(good_plan(), ALLOWED, make_repo(tmp_path)) == []
 
 
-def test_empty_steps_is_a_problem():
+def test_empty_steps_is_a_problem(tmp_path):
     plan = good_plan()
     plan["steps"] = []
-    problems = validate_plan(plan, ALLOWED)
+    problems = validate_plan(plan, ALLOWED, make_repo(tmp_path))
     assert len(problems) == 1
 
 
-def test_file_outside_allowed_list_is_a_problem():
+def test_file_outside_allowed_list_is_a_problem(tmp_path):
     plan = good_plan()
     plan["steps"][0]["files"] = ["benchmark/quotes/calculator.py", "tests/test_calculator.py"]
-    problems = validate_plan(plan, ALLOWED)
+    problems = validate_plan(plan, ALLOWED, make_repo(tmp_path))
     assert any("benchmark/quotes/calculator.py" in p for p in problems)
 
 
-def test_step_with_tests_but_no_test_file_is_a_problem():
+def test_step_with_tests_but_no_test_file_is_a_problem(tmp_path):
     plan = good_plan()
     plan["steps"][0]["files"] = ["quotes/calculator.py"]       # tests listed, but no test file
-    problems = validate_plan(plan, ALLOWED)
+    problems = validate_plan(plan, ALLOWED, make_repo(tmp_path))
     assert len(problems) == 1
 
-def test_code_change_without_tests_is_a_problem():
+def test_code_change_without_tests_is_a_problem(tmp_path):
     plan = good_plan()
     plan["steps"][0]["files"] = ["quotes/calculator.py"]
     plan["steps"][0]["tests"] = []                 # like run 4, step 1
-    problems = validate_plan(plan, ALLOWED)
+    problems = validate_plan(plan, ALLOWED, make_repo(tmp_path))
     assert any("lists no tests" in p for p in problems)
 
 
@@ -130,3 +130,99 @@ def test_three_bad_plans_raise_plan_rejected_error(tmp_path):
     repo_root = make_repo(tmp_path)
     with pytest.raises(PlanRejectedError):
         plan_with_retries("Add RESTAURANT", repo_root, ALLOWED, client=client)
+
+
+# Check 5: new files, missing folders and canonical paths
+
+def plan_with_files(*files):
+    """A good plan whose only step lists these files."""
+    plan = good_plan()
+    plan["steps"][0]["files"] = list(files)
+    return plan
+
+
+def test_new_file_in_existing_folder_is_allowed(tmp_path):
+    plan = plan_with_files("quotes/history.py", "tests/test_history.py")
+    assert validate_plan(plan, ALLOWED, make_repo(tmp_path)) == []
+
+
+def test_new_file_in_missing_folder_is_a_problem(tmp_path):
+    plan = plan_with_files("missing/history.py", "tests/test_calculator.py")
+    problems = validate_plan(plan, ALLOWED, make_repo(tmp_path))
+    assert len(problems) == 1
+    assert "missing/history.py" in problems[0]
+    assert "folder does not exist" in problems[0]
+
+
+def test_existing_file_outside_allowed_list_is_a_problem(tmp_path):
+    repo_root = make_repo(tmp_path)
+    (tmp_path / "quotes" / "secret.py").write_text("# the planner never saw this file")
+    plan = plan_with_files("quotes/secret.py", "tests/test_calculator.py")
+    problems = validate_plan(plan, ALLOWED, repo_root)
+    assert len(problems) == 1
+    assert "quotes/secret.py" in problems[0]
+    assert "not in the allowed files" in problems[0]
+
+
+def test_folder_in_files_is_a_problem(tmp_path):
+    plan = plan_with_files("quotes", "tests/test_calculator.py")
+    problems = validate_plan(plan, ALLOWED, make_repo(tmp_path))
+    assert len(problems) == 1
+    assert "Not a file" in problems[0]
+
+
+def test_bad_path_shape_is_a_problem_not_a_crash(tmp_path):
+    plan = plan_with_files("../secret.py", "quotes/calculator.py", "tests/test_calculator.py")
+    problems = validate_plan(plan, ALLOWED, make_repo(tmp_path))
+    assert len(problems) == 1
+    assert "Paths containing '..' are not allowed" in problems[0]
+
+
+def test_bad_path_shape_in_last_file_is_a_problem_not_a_crash(tmp_path):
+    plan = plan_with_files("quotes/calculator.py", "tests/test_calculator.py", "../secret.py")
+    problems = validate_plan(plan, ALLOWED, make_repo(tmp_path))
+    assert len(problems) == 1
+    assert "Paths containing '..' are not allowed" in problems[0]
+
+
+def test_step_with_no_files_is_a_problem_not_a_crash(tmp_path):
+    problems = validate_plan(plan_with_files(), ALLOWED, make_repo(tmp_path))
+    assert len(problems) == 1
+    assert "no test file is in its files" in problems[0]
+
+
+def test_equivalent_paths_pass_all_checks(tmp_path):
+    # "./tests/..." also proves that check 3 uses the canonical path
+    plan = plan_with_files("./quotes/calculator.py", "./tests/test_calculator.py")
+    assert validate_plan(plan, ALLOWED, make_repo(tmp_path)) == []
+
+
+def test_every_kind_of_path_in_one_step(tmp_path):
+    repo_root = make_repo(tmp_path)
+    (tmp_path / "quotes" / "secret.py").write_text("# the planner never saw this file")
+    plan = plan_with_files(
+        "quotes/calculator.py",       # in the allowed files: accepted
+        "tests/test_calculator.py",   # in the allowed files: accepted
+        "quotes/history.py",          # new file, existing folder: accepted
+        "quotes/secret.py",           # exists, but not allowed: problem
+        "missing/history.py",         # new file, missing folder: problem
+    )
+    problems = validate_plan(plan, ALLOWED, repo_root)
+    assert len(problems) == 2
+    assert "quotes/secret.py" in problems[0] and "not in the allowed files" in problems[0]
+    assert "missing/history.py" in problems[1] and "folder does not exist" in problems[1]
+
+
+def test_with_canonical_paths_changes_only_the_copy():
+    plan = plan_with_files("./quotes/calculator.py", "tests//test_calculator.py")
+    result = with_canonical_paths(plan)
+    assert result == good_plan()
+    assert plan["steps"][0]["files"] == ["./quotes/calculator.py", "tests//test_calculator.py"]
+
+
+def test_accepted_plan_has_canonical_paths(tmp_path):
+    prompts = []
+    client = fake_client([plan_with_files("./quotes/calculator.py", "./tests/test_calculator.py")], prompts)
+    plan = plan_with_retries("Add RESTAURANT", make_repo(tmp_path), ALLOWED, client=client)
+    assert plan == good_plan()
+    assert len(prompts) == 1

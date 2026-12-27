@@ -1,7 +1,10 @@
+import copy
 import json
+from agents.coder_paths import PathRejectedError, check_path_shape
 from agents.llm_client import LlmClient
 from pathlib import Path
 import logging
+
 logger = logging.getLogger(__name__)
 
 class PlanRejectedError(Exception):
@@ -103,7 +106,7 @@ def make_plan(task: str, repo_root: str, repo_files: list[str], client: LlmClien
 Write the implementation plan for the task above."""
     return client.ask_with_tool(prompt, submit_plan_tool, system=PLANNER_SYSTEM)
 
-def validate_plan(plan: dict, allowed_files: list[str]) -> list[str]:
+def validate_plan(plan: dict, allowed_files: list[str], repo_root: str) -> list[str]:
     """Check a plan with simple rules. Return a list of problems; an empty list means it passed."""
     problems = []
     steps = plan.get("steps", [])
@@ -114,22 +117,45 @@ def validate_plan(plan: dict, allowed_files: list[str]) -> list[str]:
     for number, step in enumerate(steps, start=1):
         files = step.get("files", [])
 
-        # Check 2: only allowed files
+        # Checks 2 and 5: allowed files, or new files in existing folders
+        canonical_files = []
         for path in files:
-            if path not in allowed_files:
-                problems.append(f"Step {number}: file '{path}' is not in the allowed files.")
+            try:
+                canonical_path = str(check_path_shape(path))
+            except PathRejectedError as error:
+                problems.append(f"Step {number}: {error}")
+                continue
+            canonical_files.append(canonical_path)
+            if canonical_path in allowed_files:
+                continue
+
+            full_path = Path(repo_root) / canonical_path
+            if full_path.is_dir():
+                problems.append(f"Step {number}: Not a file: '{canonical_path}'.")
+            elif full_path.exists():
+                problems.append(f"Step {number}: file '{canonical_path}' is not in the allowed files.")
+            elif not full_path.parent.is_dir():
+                problems.append(f"Step {number}: file '{canonical_path}' cannot be created: its folder does not exist.")
 
         # Check 3: tests need a test file
-        has_test_file = any(path.startswith("tests/") for path in files)
+        has_test_file = any(path.startswith("tests/") for path in canonical_files)
         if step.get("tests") and not has_test_file:
             problems.append(f"Step {number}: it lists tests, but no test file is in its files.")
 
         # Check 4: a code change needs tests
-        changes_code = any(not path.startswith("tests/") for path in files)
+        changes_code = any(not path.startswith("tests/") for path in canonical_files)
         if changes_code and not step.get("tests"):
             problems.append(f"Step {number}: it changes code but lists no tests.")
 
     return problems
+
+def with_canonical_paths(plan: dict) -> dict:
+    """Return a copy of the plan with every file path in canonical form ('./a.py' becomes 'a.py').
+    Call it only on an accepted plan: a path with a bad shape raises PathRejectedError."""
+    result = copy.deepcopy(plan)
+    for step in result.get("steps", []):
+        step["files"] = [str(check_path_shape(path)) for path in step.get("files", [])]
+    return result
 
 def plan_with_retries(task, repo_root, repo_files, client: LlmClient | None = None, max_attempts=3) -> dict:
     previous_plan = None
@@ -137,9 +163,9 @@ def plan_with_retries(task, repo_root, repo_files, client: LlmClient | None = No
     for attempt in range(max_attempts):
         plan = make_plan(task, repo_root, repo_files, client=client,
                          previous_plan=previous_plan, problems=problems)
-        problems = validate_plan(plan, repo_files)
+        problems = validate_plan(plan, repo_files, repo_root)
         logger.info("Planner attempt %d of %d: %d problems", attempt + 1, max_attempts, len(problems))
         if not problems:
-            return plan
+            return with_canonical_paths(plan)
         previous_plan = plan
     raise PlanRejectedError(problems)
