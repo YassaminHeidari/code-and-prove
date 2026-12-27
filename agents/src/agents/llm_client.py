@@ -1,9 +1,9 @@
-from json import tool
 import logging
 import time
 from dataclasses import dataclass
 
 import anthropic
+
 
 logger = logging.getLogger(__name__)
 
@@ -101,4 +101,25 @@ class LlmClient:
             output_tokens=message.usage.output_tokens,
             latency_ms=latency_ms,
         )
+
+    def ask_with_tools(self, messages: list[dict], tools: list[dict], max_tokens: int = 2000, system: str | None = None):
+        """Send a full conversation. Claude may use any offered tool or answer in text."""
+        request = {
+            "model": self._model,
+            "max_tokens": max_tokens,
+            "messages": messages,
+            "tools": tools,
+        }
+        if system:
+            request["system"] = system
+
+        start = time.perf_counter()
+        message = self._sdk.messages.create(**request)
+        latency_ms = (time.perf_counter() - start) * 1000
+        self._log_call(message, latency_ms)
+
+        if message.stop_reason == "max_tokens":
+            raise TruncatedResponseError(f"Answer cut off at max_tokens={max_tokens}.")
+
+        return message
 

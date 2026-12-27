@@ -117,3 +117,21 @@ def test_default_sdk_gets_retries_and_timeout(monkeypatch):
     LlmClient(max_retries=5, timeout_seconds=12.0)
     assert saved_kwargs["max_retries"] == 5
     assert saved_kwargs["timeout"] == 12.0
+
+
+def test_ask_with_tools_sends_full_conversation_and_free_choice():
+    client, messages = make_client(fake_tool_response({"path": "quotes/calculator.py"}, name="read_file"))
+    conversation = [{"role": "user", "content": "Read the file."}]
+    result = client.ask_with_tools(conversation, [PLAN_TOOL], max_tokens=456, system="Coder.")
+    assert result.stop_reason == "tool_use"
+    assert messages.last_kwargs["messages"] is conversation
+    assert messages.last_kwargs["tools"] == [PLAN_TOOL]
+    assert "tool_choice" not in messages.last_kwargs
+    assert messages.last_kwargs["max_tokens"] == 456
+    assert messages.last_kwargs["system"] == "Coder."
+
+
+def test_ask_with_tools_raises_when_truncated():
+    client, _ = make_client(fake_tool_response({}, stop_reason="max_tokens"))
+    with pytest.raises(TruncatedResponseError):
+        client.ask_with_tools([{"role": "user", "content": "Work."}], [PLAN_TOOL])
