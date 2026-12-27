@@ -11,6 +11,7 @@ from agents.coder_paths import MAX_READ_BYTES, PathRejectedError, check_path_sha
     ("/etc/passwd", "Absolute"),
     ("../../.env", r"\.\."),
     ("quotes/../../x", r"\.\."),
+    ("quotes/a\0b.py", "null character"),
 ])
 def test_bad_paths_are_rejected(path, reason):
     with pytest.raises(PathRejectedError, match=reason):
@@ -199,3 +200,10 @@ def test_check_readable_symlink_loop_is_rejected(tmp_path):
     (work / "quotes" / "b.py").symlink_to(work / "quotes" / "a.py")
     with pytest.raises(PathRejectedError, match="Cannot resolve"):
         check_readable(work, "quotes/a.py")
+
+
+def test_invalid_unicode_is_rejected_and_the_file_does_not_change(tmp_path):
+    (tmp_path / "app.py").write_text("x = 1")
+    with pytest.raises(PathRejectedError, match="not valid UTF-8"):
+        write_text_safely(tmp_path, "app.py", "x = '\ud800'", ["app.py"])
+    assert (tmp_path / "app.py").read_text() == "x = 1"

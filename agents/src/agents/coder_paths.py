@@ -11,11 +11,13 @@ PROTECTED = [(".claude",), (".cursor",), (".vscode",), (".github", "workflows")]
 
 def check_path_shape(path: str) -> PurePosixPath:
     """Return the path if its shape is allowed.
-    Raise PathRejectedError for an empty path, an absolute path, or any '..' part."""
+    Raise PathRejectedError for an empty path, a null character, an absolute path, or any '..' part."""
     
     p = PurePosixPath(path)
     if not path:
         raise PathRejectedError(f"Empty paths are not allowed: {path}")
+    if "\0" in path:
+        raise PathRejectedError("Paths with a null character are not allowed.")
     if p.is_absolute():
         raise PathRejectedError(f"Absolute paths are not allowed: {path}")
     if ".." in p.parts:
@@ -82,11 +84,15 @@ def check_readable(work_root: Path, path: str) -> Path:
 
 def write_text_safely(work_root: Path, path: str, content: str, allowed_files: list[str]) -> Path:
     final = check_writable(work_root, path, allowed_files)
+    try:
+        data = content.encode("utf-8")      # before os.open, because O_TRUNC empties the file
+    except UnicodeEncodeError as error:
+        raise PathRejectedError(f"The content is not valid UTF-8 text: {path}") from error
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
     try:
         fd = os.open(final, flags, 0o644)
     except OSError as error:
         raise PathRejectedError(f"The file changed during the write: {path}") from error
-    with os.fdopen(fd, "w", encoding="utf-8") as file:
-        file.write(content)
+    with os.fdopen(fd, "wb") as file:
+        file.write(data)
     return final

@@ -1,6 +1,13 @@
 import pytest
 
-from agents.coder_tools import CODER_TOOLS, finish_tool, run_tests_tool, write_file_tool
+from agents.coder_tools import (
+    CODER_TOOLS,
+    MAX_TEST_OUTPUT_CHARS,
+    execute_coder_tool,
+    finish_tool,
+    run_tests_tool,
+    write_file_tool,
+)
 
 
 def test_the_coder_has_exactly_four_tools():
@@ -32,3 +39,191 @@ def test_finish_accepts_only_done_and_abort():
     properties = finish_tool["input_schema"]["properties"]
     assert set(properties) == {"status", "summary"}
     assert properties["status"]["enum"] == ["done", "abort"]
+
+
+def make_work_copy(tmp_path):
+    work = tmp_path / "work"
+    (work / "quotes").mkdir(parents=True)
+    (work / "quotes" / "calculator.py").write_text("x = 1")
+    return work
+
+
+def test_execute_read_file_returns_tool_result(tmp_path):
+    work = make_work_copy(tmp_path)
+    result = execute_coder_tool(
+        work,
+        {"id": "tool_1", "name": "read_file", "input": {"path": "quotes/calculator.py"}},
+        ["quotes/calculator.py"],
+    )
+    assert result == {
+        "type": "tool_result",
+        "tool_use_id": "tool_1",
+        "content": "x = 1",
+    }
+
+
+def test_execute_write_file_changes_the_file(tmp_path):
+    work = make_work_copy(tmp_path)
+    result = execute_coder_tool(
+        work,
+        {"id": "tool_2", "name": "write_file", "input": {"path": "quotes/calculator.py", "content": "x = 42"}},
+        ["quotes/calculator.py"],
+    )
+    assert "is_error" not in result
+    assert result["content"] == "Wrote quotes/calculator.py"
+    assert (work / "quotes" / "calculator.py").read_text() == "x = 42"
+
+
+def test_execute_tool_error_has_clear_message(tmp_path):
+    work = make_work_copy(tmp_path)
+    result = execute_coder_tool(
+        work,
+        {"id": "tool_3", "name": "read_file", "input": {"path": "../../.env"}},
+        ["quotes/calculator.py"],
+    )
+    assert result["type"] == "tool_result"
+    assert result["tool_use_id"] == "tool_3"
+    assert result["is_error"] is True
+    assert ".." in result["content"]
+
+
+def test_execute_unknown_tool_is_error(tmp_path):
+    work = make_work_copy(tmp_path)
+    result = execute_coder_tool(work, {"id": "tool_4", "name": "unknown", "input": {}}, [])
+    assert result["is_error"] is True
+    assert "Unknown tool" in result["content"]
+
+
+ALLOWED = ["quotes/calculator.py"]
+
+
+def run_tool(work, name, tool_input, **kwargs):
+    return execute_coder_tool(work, {"id": "tool_1", "name": name, "input": tool_input}, ALLOWED, **kwargs)
+
+
+def test_input_that_is_not_an_object_is_error(tmp_path):
+    result = run_tool(make_work_copy(tmp_path), "read_file", "quotes/calculator.py")
+    assert result["is_error"] is True
+    assert "input must be an object" in result["content"]
+
+
+# read_file
+
+def test_read_missing_file_is_error(tmp_path):
+    result = run_tool(make_work_copy(tmp_path), "read_file", {"path": "quotes/missing.py"})
+    assert result["is_error"] is True
+    assert "File not found" in result["content"]
+
+
+def test_read_without_path_is_error(tmp_path):
+    result = run_tool(make_work_copy(tmp_path), "read_file", {})
+    assert result["is_error"] is True
+    assert "path must be a string" in result["content"]
+
+
+def test_read_binary_file_is_error(tmp_path):
+    work = make_work_copy(tmp_path)
+    (work / "logo.png").write_bytes(b"\x89PNG\xff")
+    result = run_tool(work, "read_file", {"path": "logo.png"})
+    assert result["is_error"] is True
+    assert "not valid UTF-8" in result["content"]
+
+
+# write_file: a rejected write must not change any file
+
+def test_write_outside_allowed_files_is_error(tmp_path):
+    work = make_work_copy(tmp_path)
+    (work / "quotes" / "other.py").write_text("keep = True")
+    result = run_tool(work, "write_file", {"path": "quotes/other.py", "content": "keep = False"})
+    assert result["is_error"] is True
+    assert "allowed files" in result["content"]
+    assert (work / "quotes" / "other.py").read_text() == "keep = True"
+
+
+@pytest.mark.parametrize("tool_input, message", [
+    ({"path": "quotes/calculator.py"}, "content must be a string"),
+    ({"content": "x = 2"}, "path must be a string"),
+    ({"path": "quotes/calculator.py", "content": "x = '\ud800'"}, "not valid UTF-8"),
+], ids=["no content", "no path", "invalid unicode"])
+def test_invalid_write_is_error(tmp_path, tool_input, message):
+    work = make_work_copy(tmp_path)
+    result = run_tool(work, "write_file", tool_input)
+    assert result["is_error"] is True
+    assert message in result["content"]
+    assert (work / "quotes" / "calculator.py").read_text() == "x = 1"
+
+
+# run_tests
+
+def add_test_file(work, code):
+    (work / "tests").mkdir()
+    (work / "tests" / "test_app.py").write_text(code)
+
+
+def test_run_tests_reports_a_pass(tmp_path):
+    work = make_work_copy(tmp_path)
+    add_test_file(work, "from quotes.calculator import x\ndef test_x(): assert x == 1\n")
+    result = run_tool(work, "run_tests", {})
+    assert "is_error" not in result
+    assert "1 passed" in result["content"]
+
+
+def test_run_tests_reports_a_failure(tmp_path):
+    work = make_work_copy(tmp_path)
+    add_test_file(work, "from quotes.calculator import x\ndef test_x(): assert x == 2\n")
+    result = run_tool(work, "run_tests", {})
+    assert "is_error" not in result       # the tool worked; the failure is its answer
+    assert "1 failed" in result["content"]
+
+
+def test_run_tests_timeout_is_error(tmp_path):
+    work = make_work_copy(tmp_path)
+    add_test_file(work, "import time\ndef test_slow(): time.sleep(30)\n")
+    result = run_tool(work, "run_tests", {}, test_timeout_seconds=0.5)
+    assert result["is_error"] is True
+    assert "timed out" in result["content"]
+
+
+def test_run_tests_hides_secrets_from_the_test_code(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-key")
+    work = make_work_copy(tmp_path)
+    add_test_file(work, "import os\ndef test_env(): assert 'ANTHROPIC_API_KEY' not in os.environ\n")
+    assert "1 passed" in run_tool(work, "run_tests", {})["content"]
+
+
+def test_run_tests_leaves_no_files_behind(tmp_path, monkeypatch):
+    # A saved .pyc can make the next run test old code, and it would appear in changed_files
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    work = make_work_copy(tmp_path)
+    add_test_file(work, "from quotes.calculator import x\ndef test_x(): assert x == 1\n")
+    before = sorted(work.rglob("*"))
+    run_tool(work, "run_tests", {})
+    assert sorted(work.rglob("*")) == before
+
+
+def test_run_tests_cuts_long_output_but_keeps_the_summary(tmp_path):
+    work = make_work_copy(tmp_path)
+    add_test_file(work, "def test_loud():\n    print('z' * 100_000)\n    assert False\n")
+    content = run_tool(work, "run_tests", {})["content"]
+    assert len(content) < MAX_TEST_OUTPUT_CHARS + 100
+    assert "cut" in content
+    assert "1 failed" in content
+
+
+# finish
+
+@pytest.mark.parametrize("status", ["done", "abort"])
+def test_finish_returns_status_and_summary(tmp_path, status):
+    result = run_tool(make_work_copy(tmp_path), "finish", {"status": status, "summary": "Why."})
+    assert "is_error" not in result
+    assert result["content"] == f"Finished {status}: Why."
+
+
+@pytest.mark.parametrize("tool_input, message", [
+    ({"status": "maybe", "summary": "Why."}, "status must be"),
+    ({"status": "done"}, "summary must be a string"),
+], ids=["bad status", "no summary"])
+def test_invalid_finish_is_error(tmp_path, tool_input, message):
+    result = run_tool(make_work_copy(tmp_path), "finish", tool_input)
+    assert result["is_error"] is True
+    assert message in result["content"]

@@ -1,7 +1,17 @@
-"""Schemas for the four coder tools (section 2 of the coder design note).
+"""Schemas and execution for the four coder tools (section 2 of the coder design note).
 
 There is no general shell tool, so every action can be checked, logged and tested.
 """
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from agents.coder_paths import PathRejectedError, check_readable, write_text_safely
+
+TEST_COMMAND = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider"]
+MAX_TEST_OUTPUT_CHARS = 10_000
 
 read_file_tool = {
     "name": "read_file",
@@ -68,3 +78,117 @@ finish_tool = {
 }
 
 CODER_TOOLS = [read_file_tool, write_file_tool, run_tests_tool, finish_tool]
+
+
+def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict:
+    result = {
+        "type": "tool_result",
+        "tool_use_id": tool_use_id,
+        "content": content,
+    }
+    if is_error:
+        result["is_error"] = True
+    return result
+
+
+def _invalid_input(tool_use_id: str, reason: str) -> dict:
+    return _tool_result(tool_use_id, f"Invalid tool input: {reason}", True)
+
+
+def _read_file(tool_use_id: str, tool_input: dict, work_root: Path) -> dict:
+    path = tool_input.get("path")
+    if not isinstance(path, str):
+        return _invalid_input(tool_use_id, "path must be a string.")
+    try:
+        content = check_readable(work_root, path).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return _tool_result(tool_use_id, "File is not valid UTF-8 text.", True)
+    except OSError as error:
+        return _tool_result(tool_use_id, f"Cannot read the file: {error.strerror}", True)
+    return _tool_result(tool_use_id, content)
+
+
+def _write_file(tool_use_id: str, tool_input: dict, work_root: Path, allowed_files: list[str]) -> dict:
+    path = tool_input.get("path")
+    content = tool_input.get("content")
+    if not isinstance(path, str):
+        return _invalid_input(tool_use_id, "path must be a string.")
+    if not isinstance(content, str):
+        return _invalid_input(tool_use_id, "content must be a string.")
+    write_text_safely(work_root, path, content, allowed_files)
+    return _tool_result(tool_use_id, f"Wrote {path}")
+
+
+def _test_environment() -> dict[str, str]:
+    """Only what pytest needs. The model writes the code that runs here, so it must not see secrets."""
+    return {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "PYTHONHASHSEED": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",      # an old .pyc file can hide the newest change
+    }
+
+
+def _shorten(output: str) -> str:
+    """Keep the end of a long output, because pytest prints its summary last."""
+    if len(output) <= MAX_TEST_OUTPUT_CHARS:
+        return output
+    return f"[The start of the output was cut.]\n{output[-MAX_TEST_OUTPUT_CHARS:]}"
+
+
+def _run_tests(tool_use_id: str, work_root: Path, timeout_seconds: float) -> dict:
+    """Run the fixed test command. Failing tests are a normal result, not a tool error."""
+    try:
+        completed = subprocess.run(
+            TEST_COMMAND,
+            cwd=work_root,
+            env=_test_environment(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return _tool_result(tool_use_id, "Test run timed out.", True)
+    except OSError as error:
+        return _tool_result(tool_use_id, f"Cannot start test run: {error.strerror}", True)
+    return _tool_result(tool_use_id, _shorten(completed.stdout) or "Test run completed with no output.")
+
+
+def _finish(tool_use_id: str, tool_input: dict) -> dict:
+    status = tool_input.get("status")
+    summary = tool_input.get("summary")
+    if status not in ("done", "abort"):
+        return _invalid_input(tool_use_id, "status must be 'done' or 'abort'.")
+    if not isinstance(summary, str):
+        return _invalid_input(tool_use_id, "summary must be a string.")
+    return _tool_result(tool_use_id, f"Finished {status}: {summary}")
+
+
+def execute_coder_tool(
+    work_root: Path,
+    tool_use: dict,
+    allowed_files: list[str],
+    test_timeout_seconds: float = 30.0,
+) -> dict:
+    """Run one coder tool call and return one tool_result dict.
+    A wrong call from the model becomes an error result, never an exception."""
+    tool_use_id = str(tool_use.get("id", ""))
+    name = tool_use.get("name")
+    tool_input = tool_use.get("input")
+    if not isinstance(tool_input, dict):
+        return _invalid_input(tool_use_id, "input must be an object.")
+
+    try:
+        if name == "read_file":
+            return _read_file(tool_use_id, tool_input, work_root)
+        if name == "write_file":
+            return _write_file(tool_use_id, tool_input, work_root, allowed_files)
+        if name == "run_tests":
+            return _run_tests(tool_use_id, work_root, test_timeout_seconds)
+        if name == "finish":
+            return _finish(tool_use_id, tool_input)
+    except PathRejectedError as error:
+        return _tool_result(tool_use_id, str(error), True)
+    return _tool_result(tool_use_id, f"Unknown tool: {name}", True)
