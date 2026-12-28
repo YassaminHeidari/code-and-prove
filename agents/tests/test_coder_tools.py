@@ -1,3 +1,5 @@
+import errno
+
 import pytest
 
 from agents.coder_tools import (
@@ -151,6 +153,26 @@ def test_invalid_write_is_error(tmp_path, tool_input, message):
     assert result["is_error"] is True
     assert message in result["content"]
     assert (work / "quotes" / "calculator.py").read_text() == "x = 1"
+
+
+def test_write_with_a_very_long_folder_name_is_error(tmp_path):
+    path = "q" * 300 + "/calculator.py"
+    work = make_work_copy(tmp_path)
+    result = execute_coder_tool(
+        work, {"id": "t", "name": "write_file", "input": {"path": path, "content": "x"}}, [path]
+    )
+    assert result["is_error"] is True
+    assert "File operation failed" in result["content"]
+
+
+def test_failed_write_is_error(tmp_path, monkeypatch):
+    def disk_full(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr("agents.coder_tools.write_text_safely", disk_full)
+    result = run_tool(make_work_copy(tmp_path), "write_file", {"path": "quotes/calculator.py", "content": "x"})
+    assert result["is_error"] is True
+    assert result["content"] == "File operation failed: No space left on device"
 
 
 # run_tests

@@ -244,6 +244,26 @@ def test_sixth_run_tests_call_is_refused_and_the_step_continues(tmp_path, monkey
     assert result == StepResult(status="done", reason=None, summary="Ready.", rounds=7)
 
 
+def test_finish_must_be_the_last_call(tmp_path):
+    # If finish ended the step here, the write after it would be lost without a message
+    work = make_work_copy(tmp_path)
+    client, messages = make_client([
+        tool_response(
+            tool_use("early", "finish", {"status": "done", "summary": "Changed x."}),
+            tool_use("late", "write_file", {"path": "quotes/calculator.py", "content": "x = 2"}),
+        ),
+        finish_done(),
+    ])
+
+    result = run_step(client, work, STEP)
+
+    assert (result.status, result.rounds) == ("done", 2)
+    tool_results = messages.saved_requests[1]["messages"][-1]["content"]
+    assert [(item["tool_use_id"], item["is_error"]) for item in tool_results] == [("early", True), ("late", True)]
+    assert "finish must be the last call" in tool_results[0]["content"]
+    assert (work / "quotes" / "calculator.py").read_text() == "x = 1"
+
+
 def bad_path_type(tool_id):
     return tool_response(tool_use(tool_id, "read_file", {"path": 5}))
 

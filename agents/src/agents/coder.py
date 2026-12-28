@@ -119,7 +119,10 @@ def _run_tool_calls(
             results.append(_error_result(call.id, "Skipped because an earlier tool call failed."))
             continue
 
-        result = _run_one_call(work_root, call, allowed_files, counters)
+        if call.name == "finish" and call is not tool_calls[-1]:
+            result = _error_result(call.id, "finish must be the last call in an answer.")
+        else:
+            result = _run_one_call(work_root, call, allowed_files, counters)
         results.append(result)
         counters.record(result)
         failed = result.get("is_error", False)

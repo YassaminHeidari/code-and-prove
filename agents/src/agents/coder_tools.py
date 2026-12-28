@@ -64,7 +64,7 @@ run_tests_tool = {
 
 finish_tool = {
     "name": "finish",
-    "description": "End the current step. Call it exactly once, when the step is complete or cannot be completed.",
+    "description": "End the current step. Call it exactly once, as the last call, when the step is complete or cannot be completed.",
     "input_schema": {
         "type": "object",
         "properties": {
@@ -196,4 +196,6 @@ def execute_coder_tool(
             return _finish(tool_use_id, tool_input)
     except PathRejectedError as error:
         return _tool_result(tool_use_id, str(error), True)
+    except OSError as error:        # for example a full disk, or a folder name that is too long
+        return _tool_result(tool_use_id, f"File operation failed: {error.strerror}", True)
     return _tool_result(tool_use_id, f"{UNKNOWN_TOOL_PREFIX} {name}", True)
