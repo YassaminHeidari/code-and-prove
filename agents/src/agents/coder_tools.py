@@ -133,32 +133,38 @@ def _test_environment() -> dict[str, str]:
     }
 
 
-def _shorten(output: str) -> str:
+def shorten(output: str) -> str:
     """Keep the end of a long output, because pytest prints its summary last."""
     if len(output) <= MAX_TEST_OUTPUT_CHARS:
         return output
     return f"[The start of the output was cut.]\n{output[-MAX_TEST_OUTPUT_CHARS:]}"
 
 
+def run_test_suite(work_root: Path, timeout_seconds: float = 30.0) -> subprocess.CompletedProcess:
+    """Run the fixed visible test command in the controlled test environment."""
+    return subprocess.run(
+        TEST_COMMAND,
+        cwd=work_root,
+        env=_test_environment(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_seconds,
+        check=False,
+    )
+
+
 def _run_tests(tool_use_id: str, work_root: Path, timeout_seconds: float) -> dict:
     """Run the fixed test command. Failing tests are a normal result, not a tool error."""
     try:
-        completed = subprocess.run(
-            TEST_COMMAND,
-            cwd=work_root,
-            env=_test_environment(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_seconds,
-            check=False,
-        )
+        completed = run_test_suite(work_root, timeout_seconds)
     except subprocess.TimeoutExpired:
         return _tool_result(tool_use_id, TIMEOUT_MESSAGE, True)
     except OSError as error:
         return _tool_result(tool_use_id, f"Cannot start test run: {error.strerror}", True)
-    return _tool_result(tool_use_id, _shorten(completed.stdout) or "Test run completed with no output.")
+    output = shorten(completed.stdout) or "Test run completed with no output."
+    return _tool_result(tool_use_id, f"Exit code: {completed.returncode}\n{output}")
 
 
 def _finish(tool_use_id: str, tool_input: dict) -> dict:

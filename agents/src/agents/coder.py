@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+import subprocess
+import re
 
 from agents.coder_tools import (
     CODER_TOOLS,
@@ -9,9 +11,11 @@ from agents.coder_tools import (
     TIMEOUT_MESSAGE,
     UNKNOWN_TOOL_PREFIX,
     execute_coder_tool,
+    run_test_suite,
+    shorten,
 )
 from agents.llm_client import LlmCallError, LlmClient, TruncatedResponseError
-from agents.work_copy import changed_files, make_work_copy
+from agents.work_copy import changed_files, make_work_copy, needs_review
 
 MAX_ROUNDS = 15
 MAX_TEST_RUNS = 5
@@ -219,8 +223,7 @@ def run_coder(
     work_root: Path,
     token_budget: int = MAX_TASK_TOKENS,
 ) -> CoderResult:
-    """Run the plan steps in order in one new work copy. Stop at the first step that is not done.
-    The final test run is not built yet, so "done" means only that every step finished."""
+    """Run plan steps in one work copy, then verify all visible tests independently."""
     make_work_copy(repo_root, work_root)
 
     status, failed_step, reason = "done", None, None
@@ -240,12 +243,49 @@ def run_coder(
             break
         summaries.append(f"Step {number}: {result.summary}")
 
+    visible_tests = None
+    if status == "done":
+        status, reason, visible_tests = _final_test_run(work_root)
+
     return CoderResult(
         status=status,
         failed_step=failed_step,
         reason=reason,
         changed_files=changed_files(repo_root, work_root),
+        visible_tests=visible_tests,
+        needs_review=needs_review(repo_root, work_root),
         rounds=rounds,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
     )
+
+
+def _final_test_run(work_root: Path) -> tuple[str, str | None, dict | None]:
+    """Run visible tests and decide whether the completed plan is proven."""
+    try:
+        completed = run_test_suite(work_root)
+    except subprocess.TimeoutExpired:
+        return "error", "Final visible test run timed out.", None
+    except OSError as error:
+        return "error", f"Could not start final visible test run: {error.strerror}", None
+
+    summary_pattern = re.compile(r"=+ .*\d+ \w+.* in [\d.]+s")
+    summary = next(
+        (line.strip() for line in reversed(completed.stdout.splitlines()) if summary_pattern.match(line)),
+        "",
+    )
+    counts = {"passed": 0, "failed": 0, "skipped": 0, "error": 0}
+    for count, kind in re.findall(r"(\d+) (passed|failed|skipped|errors?)\b", summary):
+        counts["error" if kind.startswith("error") else kind] = int(count)
+    visible_tests = {
+        "exit_code": completed.returncode,
+        **counts,
+        "output": shorten(completed.stdout),
+    }
+    if completed.returncode != 0 or counts["passed"] < 1:
+        reason = (
+            f"Final visible test run did not prove success: exit code {completed.returncode}, "
+            f"{counts['passed']} tests passed."
+        )
+        return "tests_failed", reason, visible_tests
+    return "done", None, visible_tests

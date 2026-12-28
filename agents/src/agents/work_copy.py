@@ -30,3 +30,36 @@ def changed_files(original: Path, work_copy: Path) -> list[str]:
     paths = before.keys() | after.keys()
     changed = [path for path in paths if before.get(path) != after.get(path)]
     return sorted(changed)
+
+
+def _is_test_file(path: str) -> bool:
+    """Recognize the Python test-file conventions used by this project."""
+    parts = Path(path).parts
+    name = parts[-1].casefold()
+    return (
+        "tests" in {part.casefold() for part in parts[:-1]}
+        or name.startswith("test_")
+        or name.endswith("_test.py")
+        or name == "conftest.py"
+    )
+
+
+def needs_review(original: Path, work_copy: Path) -> bool:
+    """Return True when an existing test line was changed or deleted."""
+    before = _files(original)
+    after = _files(work_copy)
+    for relative in before.keys() | after.keys():
+        if not _is_test_file(relative) or relative not in before:
+            continue
+        if relative not in after:
+            return True
+        if before[relative].startswith(b"symlink:") or after[relative].startswith(b"symlink:"):
+            if before[relative] != after[relative]:
+                return True
+            continue
+        old_lines = before[relative].decode("utf-8", errors="replace").splitlines()
+        new_lines = after[relative].decode("utf-8", errors="replace").splitlines()
+        remaining = iter(new_lines)
+        if not all(line in remaining for line in old_lines):
+            return True
+    return False

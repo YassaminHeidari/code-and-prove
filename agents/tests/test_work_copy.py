@@ -1,4 +1,7 @@
 #test1: No change gives an empty list.
+import pytest
+
+
 def test_no_change(tmp_path):
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
@@ -139,3 +142,109 @@ def test_files_helper_skips_ignored_names(tmp_path):
         "keep.txt": b"keep",
         "nested/data.bin": b"data",
     }
+
+
+def test_needs_review_allows_new_lines_in_existing_test_file(tmp_path):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    test_file = repo / "test_app.py"
+    test_file.write_text("def test_value():\n    assert value == 1\n")
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / "test_app.py").write_text(
+        "def test_value():\n    assert value == 1\n\ndef test_other():\n    assert True\n"
+    )
+
+    assert needs_review(repo, work) is False
+
+
+def test_needs_review_allows_new_test_before_old_test_with_same_body(tmp_path):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_app.py").write_text("def test_1():\n    assert True\n")
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / "test_app.py").write_text(
+        "def test_new2():\n    assert True\n\ndef test_1():\n    assert True\n"
+    )
+
+    assert needs_review(repo, work) is False
+
+
+def test_needs_review_flags_reordered_old_lines(tmp_path):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "tests").mkdir()
+    old_file = repo / "tests" / "test_order.py"
+    old_file.write_text("FIRST = 1\nSECOND = 2\n")
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / "tests" / "test_order.py").write_text("SECOND = 2\nFIRST = 1\n")
+
+    assert needs_review(repo, work) is True
+
+
+def test_needs_review_flags_changed_assertion(tmp_path):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_app.py").write_text("def test_value():\n    assert value == 1\n")
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / "test_app.py").write_text("def test_value():\n    assert value == 2\n")
+
+    assert needs_review(repo, work) is True
+
+
+def test_needs_review_flags_deleted_test_file(tmp_path):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_app.py").write_text("def test_value():\n    assert True\n")
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / "tests" / "test_app.py").unlink()
+
+    assert needs_review(repo, work) is True
+
+
+def test_needs_review_allows_new_test_file(tmp_path):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / "test_new.py").write_text("def test_new():\n    assert True\n")
+
+    assert needs_review(repo, work) is False
+
+
+@pytest.mark.parametrize("path", [
+    "tests/calculator.py",
+    "package/tests/fixtures.py",
+    "test_calculator.py",
+    "calculator_test.py",
+    "conftest.py",
+    "tests/conftest.py",
+])
+def test_test_file_detection_covers_common_conventions(path):
+    from agents.work_copy import _is_test_file
+
+    assert _is_test_file(path)
+
+
+@pytest.mark.parametrize("path", ["src/testament.py", "spec/calculator.py"])
+def test_test_file_detection_avoids_incidental_name_matches(path):
+    from agents.work_copy import _is_test_file
+
+    assert not _is_test_file(path)

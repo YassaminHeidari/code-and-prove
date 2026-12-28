@@ -238,7 +238,7 @@ def test_sixth_run_tests_call_is_refused_and_the_step_continues(tmp_path, monkey
 
     assert len(started_runs) == 5
     conversation = messages.saved_requests[-1]["messages"]
-    assert conversation[-3]["content"] == [{"type": "tool_result", "tool_use_id": "run5", "content": "1 passed"}]
+    assert conversation[-3]["content"] == [{"type": "tool_result", "tool_use_id": "run5", "content": "Exit code: 0\n1 passed"}]
     assert conversation[-1]["content"] == [
         {
             "type": "tool_result",
@@ -382,6 +382,7 @@ def test_two_steps_second_request_has_first_summary(tmp_path):
     repo = tmp_path / "repo"
     (repo / "quotes").mkdir(parents=True)
     (repo / "quotes" / "calculator.py").write_text("x = 1")
+    (repo / "test_smoke.py").write_text("def test_smoke():\n    assert True\n")
     work = tmp_path / "work"
     plan = {"steps": [
         {"description": "First step.", "acceptance_criteria": [], "files": ["quotes/calculator.py"], "tests": []},
@@ -478,6 +479,7 @@ def finish_with(summary):
 def make_empty_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
+    (repo / "test_smoke.py").write_text("def test_smoke():\n    assert True\n")
     return repo
 
 
@@ -488,6 +490,193 @@ def test_each_step_gets_the_summaries_of_all_earlier_steps(tmp_path):
 
     third_prompt = messages.saved_requests[2]["messages"][0]["content"]
     assert "Step 1: Added x.\nStep 2: Added y." in third_prompt
+
+
+def test_final_visible_test_failure_overrides_model_done(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_failure.py").write_text("def test_failure():\n    assert False\n")
+    client, _ = make_client([finish_with("Step complete.")])
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "tests_failed"
+    assert result.visible_tests["exit_code"] != 0
+    assert "1 failed" in result.visible_tests["output"]
+
+
+def test_final_visible_test_pass_gives_done(tmp_path):
+    repo = make_empty_repo(tmp_path)
+    client, _ = make_client([finish_with("Step complete.")])
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "done"
+    assert result.visible_tests["exit_code"] == 0
+    assert "1 passed" in result.visible_tests["output"]
+
+
+def test_no_visible_tests_is_tests_failed(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    client, _ = make_client([finish_with("Step complete.")])
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "tests_failed"
+    assert result.visible_tests["exit_code"] == 5
+    assert "no tests ran" in result.visible_tests["output"].lower()
+
+
+def test_os_exit_zero_without_running_tests_is_tests_failed(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("import os\nos._exit(0)\n")
+    (repo / "test_app.py").write_text("import app\ndef test_never_runs():\n    assert True\n")
+    client, _ = make_client([finish_with("Step complete.")])
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "tests_failed"
+    assert result.visible_tests["exit_code"] == 0
+    assert result.visible_tests["passed"] == 0
+
+
+def test_only_skipped_tests_is_tests_failed(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_skip.py").write_text("import pytest\n@pytest.mark.skip\ndef test_skip(): pass\n")
+    client, _ = make_client([finish_with("Step complete.")])
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "tests_failed"
+    assert result.visible_tests["exit_code"] == 0
+    assert result.visible_tests["passed"] == 0
+    assert result.visible_tests["skipped"] == 1
+
+
+def test_one_pass_and_one_failure_is_tests_failed(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_mixed.py").write_text(
+        "def test_pass():\n    assert True\n\ndef test_fail():\n    assert False\n"
+    )
+    client, _ = make_client([finish_with("Step complete.")])
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "tests_failed"
+    assert result.visible_tests["exit_code"] != 0
+    assert result.visible_tests["passed"] == 1
+    assert result.visible_tests["failed"] == 1
+
+
+def test_one_pass_with_warning_is_done(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_warning.py").write_text(
+        "import warnings\ndef test_warns():\n    warnings.warn('old')\n    assert True\n"
+    )
+    client, _ = make_client([finish_with("Step complete.")])
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "done"
+    assert result.visible_tests["passed"] == 1
+
+
+def test_atexit_output_after_pytest_summary_does_not_hide_counts(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_atexit.py").write_text(
+        "import atexit\n"
+        "atexit.register(lambda: print('bye after pytest'))\n"
+        "def test_passes():\n    assert True\n"
+    )
+    client, _ = make_client([finish_with("Step complete.")])
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "done"
+    assert result.visible_tests["passed"] == 1
+
+
+def test_final_output_is_shortened_after_counts_are_read(tmp_path, monkeypatch):
+    repo = make_empty_repo(tmp_path)
+    client, _ = make_client([finish_with("Step complete.")])
+    output = "x" * 2_000_000 + "\n=== 2 passed, 3 skipped in 0.02s ===\n"
+    monkeypatch.setattr(
+        "agents.coder.run_test_suite",
+        lambda work_root: SimpleNamespace(returncode=0, stdout=output),
+    )
+
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "done"
+    assert result.visible_tests["passed"] == 2
+    assert result.visible_tests["skipped"] == 3
+    assert len(result.visible_tests["output"]) < 10_100
+    assert "[The start of the output was cut.]" in result.visible_tests["output"]
+
+
+@pytest.mark.parametrize("failure", [
+    subprocess.TimeoutExpired(["pytest"], 30),
+    OSError("cannot start pytest"),
+], ids=["timeout", "os error"])
+def test_final_test_execution_errors_give_error(tmp_path, monkeypatch, failure):
+    repo = make_empty_repo(tmp_path)
+    client, _ = make_client([finish_with("Step complete.")])
+
+    def fail_test_run(work_root):
+        raise failure
+
+    monkeypatch.setattr("agents.coder.run_test_suite", fail_test_run)
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "error"
+    assert result.visible_tests is None
+
+
+def test_run_coder_marks_existing_test_line_changes_for_review(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    test_file = repo / "test_app.py"
+    test_file.write_text("def test_value():\n    assert 1 == 1\n")
+    step = {
+        "description": "Change the existing assertion.",
+        "acceptance_criteria": [],
+        "files": ["test_app.py"],
+        "tests": [],
+    }
+    client, _ = make_client([
+        tool_response(tool_use("write", "write_file", {
+            "path": "test_app.py",
+            "content": "def test_value():\n    assert 1 == 2\n",
+        })),
+        finish_with("Changed assertion."),
+    ])
+
+    result = run_coder(client, repo, {"steps": [step]}, tmp_path / "work")
+
+    assert result.needs_review is True
+
+
+def test_aborted_step_skips_final_visible_test_run(tmp_path, monkeypatch):
+    repo = make_empty_repo(tmp_path)
+    client, _ = make_client([tool_response(tool_use("abort", "finish", {"status": "abort", "summary": "Blocked."}))])
+    calls = []
+
+    def record_test_run(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("final test run must not start after an abort")
+
+    monkeypatch.setattr("agents.coder.run_test_suite", record_test_run)
+    result = run_coder(client, repo, make_plan(1), tmp_path / "work")
+
+    assert result.status == "aborted"
+    assert result.visible_tests is None
+    assert calls == []
 
 
 # Every fake answer costs 30 tokens (10 input and 20 output)
