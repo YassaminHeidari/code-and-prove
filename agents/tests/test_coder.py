@@ -2,9 +2,17 @@ import copy
 import subprocess
 from types import SimpleNamespace
 
+import anthropic
 import pytest
 
-from agents.coder import CODER_SYSTEM, MAX_ROUNDS, MAX_TOKENS, StepResult, run_step
+from agents.coder import (
+    CODER_SYSTEM,
+    MAX_ROUNDS,
+    MAX_TOKENS,
+    StepResult,
+    run_coder,
+    run_step,
+)
 from agents.coder_tools import CODER_TOOLS
 from agents.llm_client import LlmClient
 
@@ -19,15 +27,20 @@ class FakeMessages:
         return self.responses.pop(0)
 
 
-def fake_usage():
-    return SimpleNamespace(input_tokens=10, output_tokens=20)
+def fake_usage(input_tokens=10, output_tokens=20):
+    return SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens)
 
 
-def tool_response(*blocks):
+def tokens(rounds):
+    """The token counts of a StepResult after this many rounds with the default fake usage."""
+    return {"input_tokens": 10 * rounds, "output_tokens": 20 * rounds}
+
+
+def tool_response(*blocks, usage=None):
     return SimpleNamespace(
         content=list(blocks),
         stop_reason="tool_use",
-        usage=fake_usage(),
+        usage=usage or fake_usage(),
     )
 
 
@@ -35,11 +48,11 @@ def tool_use(tool_id, name, tool_input):
     return SimpleNamespace(type="tool_use", id=tool_id, name=name, input=tool_input)
 
 
-def text_response(text):
+def text_response(text, usage=None):
     return SimpleNamespace(
         content=[SimpleNamespace(type="text", text=text)],
         stop_reason="end_turn",
-        usage=fake_usage(),
+        usage=usage or fake_usage(),
     )
 
 
@@ -102,7 +115,7 @@ def test_read_write_run_tests_finish_done(tmp_path):
 
     result = run_step(client, work, STEP)
 
-    assert result == StepResult(status="done", reason=None, summary="Changed x to 2.", rounds=4)
+    assert result == StepResult(status="done", reason=None, summary="Changed x to 2.", rounds=4, **tokens(4))
     assert (work / "quotes" / "calculator.py").read_text() == "x = 2"
 
     # The last request has the whole conversation, in order
@@ -144,7 +157,7 @@ def test_finish_abort_returns_summary_as_reason(tmp_path):
 
     result = run_step(client, work, STEP)
 
-    assert result == StepResult(status="aborted", reason="The requirement is unclear.", summary=None, rounds=1)
+    assert result == StepResult(status="aborted", reason="The requirement is unclear.", summary=None, rounds=1, **tokens(1))
 
 
 def test_never_finish_returns_out_of_budget_after_15_rounds(tmp_path):
@@ -154,7 +167,7 @@ def test_never_finish_returns_out_of_budget_after_15_rounds(tmp_path):
     result = run_step(client, work, STEP)
 
     assert result == StepResult(
-        status="out_of_budget", reason="No finish after 15 rounds.", summary=None, rounds=15
+        status="out_of_budget", reason="No finish after 15 rounds.", summary=None, rounds=15, **tokens(15)
     )
 
 
@@ -241,7 +254,7 @@ def test_sixth_run_tests_call_is_refused_and_the_step_continues(tmp_path, monkey
         },
     ]
     assert (work / "quotes" / "calculator.py").read_text() == "x = 1"
-    assert result == StepResult(status="done", reason=None, summary="Ready.", rounds=7)
+    assert result == StepResult(status="done", reason=None, summary="Ready.", rounds=7, **tokens(7))
 
 
 def test_finish_must_be_the_last_call(tmp_path):
@@ -281,7 +294,7 @@ def test_three_invalid_calls_in_a_row_end_the_step_with_error(tmp_path):
 
     result = run_step(client, make_work_copy(tmp_path), STEP)
 
-    assert result == StepResult(status="error", reason="3 invalid tool calls in a row.", summary=None, rounds=3)
+    assert result == StepResult(status="error", reason="3 invalid tool calls in a row.", summary=None, rounds=3, **tokens(3))
 
 
 @pytest.mark.parametrize("path", ["quotes/calculator.py", "../../.env"], ids=["valid call", "rejected path"])
@@ -341,7 +354,7 @@ def test_two_test_timeouts_end_the_step_with_error(tmp_path, monkeypatch):
 
     result = run_step(client, make_work_copy(tmp_path), STEP)
 
-    assert result == StepResult(status="error", reason="2 test runs timed out.", summary=None, rounds=3)
+    assert result == StepResult(status="error", reason="2 test runs timed out.", summary=None, rounds=3, **tokens(3))
 
 
 def test_one_test_timeout_does_not_end_the_step(tmp_path, monkeypatch):
@@ -361,4 +374,172 @@ def test_cut_off_answer_ends_the_step_with_error(tmp_path):
 
     assert (result.status, result.rounds) == ("error", 2)
     assert "cut off" in result.reason
+    assert (result.input_tokens, result.output_tokens) == (20, 40)      # the cut-off answer also costs tokens
     assert (work / "quotes" / "calculator.py").read_text() == "x = 1"      # the cut-off call did not run
+
+
+def test_two_steps_second_request_has_first_summary(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "quotes").mkdir(parents=True)
+    (repo / "quotes" / "calculator.py").write_text("x = 1")
+    work = tmp_path / "work"
+    plan = {"steps": [
+        {"description": "First step.", "acceptance_criteria": [], "files": ["quotes/calculator.py"], "tests": []},
+        {"description": "Second step.", "acceptance_criteria": [], "files": ["quotes/calculator.py"], "tests": []},
+    ]}
+    client, messages = make_client([
+        tool_response(tool_use("t1", "finish", {"status": "done", "summary": "First summary."})),
+        tool_response(tool_use("t2", "finish", {"status": "done", "summary": "Second summary."})),
+    ])
+
+    result = run_coder(client, repo, plan, work)
+
+    assert result.status == "done"
+    assert "First summary." in messages.saved_requests[1]["messages"][0]["content"]
+
+
+def test_step_two_abort_fails_step_two_and_keeps_step_one_change(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "quotes").mkdir(parents=True)
+    (repo / "quotes" / "calculator.py").write_text("x = 1")
+    work = tmp_path / "work"
+    plan = {"steps": [
+        {"description": "First step.", "acceptance_criteria": [], "files": ["quotes/calculator.py"], "tests": []},
+        {"description": "Second step.", "acceptance_criteria": [], "files": ["quotes/calculator.py"], "tests": []},
+    ]}
+    client, _ = make_client([
+        tool_response(tool_use("t1", "write_file", {"path": "quotes/calculator.py", "content": "x = 2"})),
+        tool_response(tool_use("t2", "finish", {"status": "done", "summary": "Step 1 done."})),
+        tool_response(tool_use("t3", "finish", {"status": "abort", "summary": "Cannot finish step 2."})),
+    ])
+
+    result = run_coder(client, repo, plan, work)
+
+    assert result.failed_step == 2
+    assert result.status == "aborted"
+    assert result.changed_files == ["quotes/calculator.py"]
+    assert result.rounds == {1: 2, 2: 1}
+    assert (repo / "quotes" / "calculator.py").read_text() == "x = 1"      # the original never changes
+
+
+def test_step_one_failure_stops_before_step_two_request(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    work = tmp_path / "work"
+    plan = {"steps": [
+        {"description": "First step.", "acceptance_criteria": [], "files": [], "tests": []},
+        {"description": "Second step.", "acceptance_criteria": [], "files": [], "tests": []},
+    ]}
+    client, messages = make_client([
+        tool_response(tool_use("t1", "finish", {"status": "abort", "summary": "Stop here."})),
+    ])
+
+    result = run_coder(client, repo, plan, work)
+
+    assert result.failed_step == 1
+    assert len(messages.saved_requests) == 1
+
+
+def test_coder_token_counts_sum_over_steps_and_rounds(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    work = tmp_path / "work"
+    plan = {"steps": [
+        {"description": "Step 1.", "acceptance_criteria": [], "files": [], "tests": []},
+        {"description": "Step 2.", "acceptance_criteria": [], "files": [], "tests": []},
+    ]}
+    usage1 = fake_usage(input_tokens=11, output_tokens=7)
+    usage2 = fake_usage(input_tokens=13, output_tokens=9)
+    usage3 = fake_usage(input_tokens=17, output_tokens=5)
+    client, _ = make_client([
+        tool_response(tool_use("t1", "finish", {"status": "done", "summary": "One."}), usage=usage1),
+        text_response("Thinking.", usage=usage2),
+        tool_response(tool_use("t2", "finish", {"status": "done", "summary": "Two."}), usage=usage3),
+    ])
+
+    result = run_coder(client, repo, plan, work)
+
+    assert result.input_tokens == 41
+    assert result.output_tokens == 21
+
+
+def make_plan(steps):
+    """A plan with this many steps. The steps only call finish, so they need no files."""
+    return {"steps": [
+        {"description": f"Step {n}.", "acceptance_criteria": [], "files": [], "tests": []}
+        for n in range(1, steps + 1)
+    ]}
+
+
+def finish_with(summary):
+    return tool_response(tool_use("t", "finish", {"status": "done", "summary": summary}))
+
+
+def make_empty_repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    return repo
+
+
+def test_each_step_gets_the_summaries_of_all_earlier_steps(tmp_path):
+    client, messages = make_client([finish_with("Added x."), finish_with("Added y."), finish_with("Added z.")])
+
+    run_coder(client, make_empty_repo(tmp_path), make_plan(3), tmp_path / "work")
+
+    third_prompt = messages.saved_requests[2]["messages"][0]["content"]
+    assert "Step 1: Added x.\nStep 2: Added y." in third_prompt
+
+
+# Every fake answer costs 30 tokens (10 input and 20 output)
+
+def test_budget_reached_in_middle_of_step_stops_run(tmp_path):
+    repo = make_empty_repo(tmp_path)
+    plan = make_plan(1)
+    plan["steps"][0]["files"] = ["new.py"]
+    client, messages = make_client([
+        text_response("Thinking."),
+        tool_response(tool_use("t1", "write_file", {"path": "new.py", "content": "x = 1"})),
+        finish_done(),
+    ])
+
+    result = run_coder(client, repo, plan, tmp_path / "work", token_budget=59)
+
+    assert (result.status, result.failed_step, result.rounds) == ("out_of_budget", 1, {1: 2})
+    assert result.reason == "Task token budget reached."
+    assert result.changed_files == []           # the calls of the last answer did not run
+    assert len(messages.saved_requests) == 2
+
+
+def test_tokens_of_earlier_steps_count_for_the_budget(tmp_path):
+    client, _ = make_client([finish_with("One."), finish_with("Two.")])
+
+    result = run_coder(client, make_empty_repo(tmp_path), make_plan(2), tmp_path / "work", token_budget=59)
+
+    assert (result.status, result.failed_step) == ("out_of_budget", 2)
+    assert (result.input_tokens, result.output_tokens) == (20, 40)
+
+
+def test_a_run_may_use_the_exact_budget(tmp_path):
+    client, _ = make_client([finish_with("One."), finish_with("Two.")])
+
+    result = run_coder(client, make_empty_repo(tmp_path), make_plan(2), tmp_path / "work", token_budget=60)
+
+    assert result.status == "done"
+
+
+def test_api_failure_ends_the_run_with_error_and_keeps_the_result(tmp_path):
+    client, messages = make_client([finish_with("One.")])
+    first_answer = messages.create
+
+    def fail_on_second_call(**kwargs):
+        if messages.saved_requests:
+            raise anthropic.APIConnectionError(message="Connection lost.", request=None)
+        return first_answer(**kwargs)
+
+    messages.create = fail_on_second_call
+
+    result = run_coder(client, make_empty_repo(tmp_path), make_plan(2), tmp_path / "work")
+
+    assert (result.status, result.failed_step) == ("error", 2)
+    assert "Connection lost." in result.reason
+    assert (result.input_tokens, result.output_tokens) == (10, 20)

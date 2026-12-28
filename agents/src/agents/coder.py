@@ -10,13 +10,15 @@ from agents.coder_tools import (
     UNKNOWN_TOOL_PREFIX,
     execute_coder_tool,
 )
-from agents.llm_client import LlmClient, TruncatedResponseError
+from agents.llm_client import LlmCallError, LlmClient, TruncatedResponseError
+from agents.work_copy import changed_files, make_work_copy
 
 MAX_ROUNDS = 15
 MAX_TEST_RUNS = 5
 MAX_INVALID_IN_A_ROW = 3
 MAX_TIMEOUTS = 2
 MAX_TOKENS = 8000       # write_file sends a complete file, so a low limit cuts it off
+MAX_TASK_TOKENS = 200_000      # for all steps; a first guess, set the real value from live runs
 
 CODER_SYSTEM = """You are a senior software engineer in a coding pipeline. You complete exactly one step of an accepted plan.
 You work only through the tools.
@@ -36,6 +38,23 @@ class StepResult:
     reason: str | None      # why the step is not done
     summary: str | None     # what changed, for the next steps
     rounds: int
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(frozen=True)
+class CoderResult:
+    """The result of a whole plan (section 1 of the coder design note)."""
+    status: str
+    failed_step: int | None
+    reason: str | None
+    changed_files: list[str]    # from a comparison with the original repo, not from the model
+    visible_tests: dict | None = None
+    coverage: dict | None = None
+    needs_review: bool = False
+    rounds: dict[int, int] | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 @dataclass
@@ -44,6 +63,13 @@ class StepCounters:
     test_runs: int = 0
     invalid_in_a_row: int = 0
     timeouts: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    def add_tokens(self, usage) -> None:
+        """Add the tokens of one answer. usage needs input_tokens and output_tokens."""
+        self.input_tokens += usage.input_tokens
+        self.output_tokens += usage.output_tokens
 
     def record(self, result: dict) -> None:
         """Count one result. Every call that is not invalid resets the invalid count,
@@ -131,17 +157,41 @@ def _run_tool_calls(
     return results, None
 
 
-def run_step(client: LlmClient, work_root: Path, step: dict, earlier_summary: str = "") -> StepResult:
+def run_step(
+    client: LlmClient,
+    work_root: Path,
+    step: dict,
+    earlier_summary: str = "",
+    tokens_left: int = MAX_TASK_TOKENS,
+) -> StepResult:
     """Run one plan step until the model calls finish or a limit is reached.
     Only the files in step["files"] can be written."""
     messages = [{"role": "user", "content": _step_prompt(step, earlier_summary)}]
     counters = StepCounters()
+    round_number = 0
+
+    def end(status: str, reason: str | None = None, summary: str | None = None) -> StepResult:
+        return StepResult(
+            status=status,
+            reason=reason,
+            summary=summary,
+            rounds=round_number,
+            input_tokens=counters.input_tokens,
+            output_tokens=counters.output_tokens,
+        )
 
     for round_number in range(1, MAX_ROUNDS + 1):
         try:
             message = client.ask_with_tools(messages, CODER_TOOLS, max_tokens=MAX_TOKENS, system=CODER_SYSTEM)
         except TruncatedResponseError as error:
-            return StepResult("error", reason=str(error), summary=None, rounds=round_number)
+            counters.add_tokens(error)
+            return end("error", reason=str(error))
+        except LlmCallError as error:
+            return end("error", reason=str(error))
+
+        counters.add_tokens(message.usage)
+        if counters.input_tokens + counters.output_tokens > tokens_left:
+            return end("out_of_budget", reason="Task token budget reached.")
         messages.append({"role": "assistant", "content": message.content})
 
         tool_calls = [block for block in message.content if block.type == "tool_use"]
@@ -152,11 +202,50 @@ def run_step(client: LlmClient, work_root: Path, step: dict, earlier_summary: st
         results, finish = _run_tool_calls(work_root, tool_calls, step["files"], counters)
         if finish is not None:
             if finish["status"] == "done":
-                return StepResult("done", reason=None, summary=finish["summary"], rounds=round_number)
-            return StepResult("aborted", reason=finish["summary"], summary=None, rounds=round_number)
+                return end("done", summary=finish["summary"])
+            return end("aborted", reason=finish["summary"])
         stop_reason = counters.stop_reason()
         if stop_reason is not None:
-            return StepResult("error", reason=stop_reason, summary=None, rounds=round_number)
+            return end("error", reason=stop_reason)
         messages.append({"role": "user", "content": results})
 
-    return StepResult("out_of_budget", reason=f"No finish after {MAX_ROUNDS} rounds.", summary=None, rounds=MAX_ROUNDS)
+    return end("out_of_budget", reason=f"No finish after {MAX_ROUNDS} rounds.")
+
+
+def run_coder(
+    client: LlmClient,
+    repo_root: Path,
+    plan: dict,
+    work_root: Path,
+    token_budget: int = MAX_TASK_TOKENS,
+) -> CoderResult:
+    """Run the plan steps in order in one new work copy. Stop at the first step that is not done.
+    The final test run is not built yet, so "done" means only that every step finished."""
+    make_work_copy(repo_root, work_root)
+
+    status, failed_step, reason = "done", None, None
+    summaries = []
+    rounds = {}
+    input_tokens = 0
+    output_tokens = 0
+
+    for number, step in enumerate(plan["steps"], start=1):
+        tokens_left = token_budget - input_tokens - output_tokens
+        result = run_step(client, work_root, step, "\n".join(summaries), tokens_left)
+        rounds[number] = result.rounds
+        input_tokens += result.input_tokens
+        output_tokens += result.output_tokens
+        if result.status != "done":
+            status, failed_step, reason = result.status, number, result.reason
+            break
+        summaries.append(f"Step {number}: {result.summary}")
+
+    return CoderResult(
+        status=status,
+        failed_step=failed_step,
+        reason=reason,
+        changed_files=changed_files(repo_root, work_root),
+        rounds=rounds,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )

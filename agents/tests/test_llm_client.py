@@ -1,9 +1,10 @@
 import logging
 from types import SimpleNamespace
 
+import anthropic
 import pytest
 
-from agents.llm_client import LlmClient, TruncatedResponseError
+from agents.llm_client import LlmCallError, LlmClient, TruncatedResponseError
 
 PLAN_TOOL = {"name": "submit_plan", "description": "Submit a plan.", "input_schema": {"type": "object"}}
 
@@ -133,5 +134,16 @@ def test_ask_with_tools_sends_full_conversation_and_free_choice():
 
 def test_ask_with_tools_raises_when_truncated():
     client, _ = make_client(fake_tool_response({}, stop_reason="max_tokens"))
-    with pytest.raises(TruncatedResponseError):
+    with pytest.raises(TruncatedResponseError) as caught:
+        client.ask_with_tools([{"role": "user", "content": "Work."}], [PLAN_TOOL])
+    assert (caught.value.input_tokens, caught.value.output_tokens) == (10, 20)
+
+
+def test_ask_with_tools_turns_an_sdk_error_into_llm_call_error():
+    class FailingMessages:
+        def create(self, **kwargs):
+            raise anthropic.APIConnectionError(message="Connection lost.", request=None)
+
+    client = LlmClient(sdk_client=SimpleNamespace(messages=FailingMessages()))
+    with pytest.raises(LlmCallError, match="Connection lost."):
         client.ask_with_tools([{"role": "user", "content": "Work."}], [PLAN_TOOL])

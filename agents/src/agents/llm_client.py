@@ -11,7 +11,16 @@ DEFAULT_MODEL = "claude-haiku-5-5"
 
 
 class TruncatedResponseError(Exception):
-    """The answer was cut off because it reached max_tokens."""
+    """The answer was cut off because it reached max_tokens. It still costs tokens."""
+
+    def __init__(self, message: str, usage):
+        super().__init__(message)
+        self.input_tokens = usage.input_tokens
+        self.output_tokens = usage.output_tokens
+
+
+class LlmCallError(Exception):
+    """The API call failed, after all the retries of the SDK."""
 
 
 @dataclass(frozen=True)
@@ -64,7 +73,7 @@ class LlmClient:
         self._log_call(message, latency_ms)
 
         if message.stop_reason == "max_tokens":
-            raise TruncatedResponseError(f"Tool input cut off at max_tokens={max_tokens}.")
+            raise TruncatedResponseError(f"Tool input cut off at max_tokens={max_tokens}.", message.usage)
 
         for block in message.content:
             if block.type == "tool_use" and block.name == tool["name"]:
@@ -91,7 +100,8 @@ class LlmClient:
 
         if message.stop_reason == "max_tokens":
             raise TruncatedResponseError(
-                f"Answer cut off at max_tokens={max_tokens}. Raise the limit or shorten the task."
+                f"Answer cut off at max_tokens={max_tokens}. Raise the limit or shorten the task.",
+                message.usage,
             )
 
         return LlmResult(
@@ -114,12 +124,15 @@ class LlmClient:
             request["system"] = system
 
         start = time.perf_counter()
-        message = self._sdk.messages.create(**request)
+        try:
+            message = self._sdk.messages.create(**request)
+        except anthropic.APIError as error:
+            raise LlmCallError(f"The API call failed: {error}") from error
         latency_ms = (time.perf_counter() - start) * 1000
         self._log_call(message, latency_ms)
 
         if message.stop_reason == "max_tokens":
-            raise TruncatedResponseError(f"Answer cut off at max_tokens={max_tokens}.")
+            raise TruncatedResponseError(f"Answer cut off at max_tokens={max_tokens}.", message.usage)
 
         return message
 
