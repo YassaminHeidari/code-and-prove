@@ -13,6 +13,11 @@ from agents.coder_paths import PathRejectedError, check_readable, write_text_saf
 TEST_COMMAND = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider"]
 MAX_TEST_OUTPUT_CHARS = 10_000
 
+# The coder loop recognizes these messages to count invalid calls and timeouts.
+INVALID_INPUT_PREFIX = "Invalid tool input:"
+UNKNOWN_TOOL_PREFIX = "Unknown tool:"
+TIMEOUT_MESSAGE = "Test run timed out."
+
 read_file_tool = {
     "name": "read_file",
     "description": "Read one text file from the repo. You may read files that are not in the current step's files. Files larger than 100 KB are rejected.",
@@ -92,7 +97,7 @@ def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict
 
 
 def _invalid_input(tool_use_id: str, reason: str) -> dict:
-    return _tool_result(tool_use_id, f"Invalid tool input: {reason}", True)
+    return _tool_result(tool_use_id, f"{INVALID_INPUT_PREFIX} {reason}", True)
 
 
 def _read_file(tool_use_id: str, tool_input: dict, work_root: Path) -> dict:
@@ -150,7 +155,7 @@ def _run_tests(tool_use_id: str, work_root: Path, timeout_seconds: float) -> dic
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return _tool_result(tool_use_id, "Test run timed out.", True)
+        return _tool_result(tool_use_id, TIMEOUT_MESSAGE, True)
     except OSError as error:
         return _tool_result(tool_use_id, f"Cannot start test run: {error.strerror}", True)
     return _tool_result(tool_use_id, _shorten(completed.stdout) or "Test run completed with no output.")
@@ -191,4 +196,4 @@ def execute_coder_tool(
             return _finish(tool_use_id, tool_input)
     except PathRejectedError as error:
         return _tool_result(tool_use_id, str(error), True)
-    return _tool_result(tool_use_id, f"Unknown tool: {name}", True)
+    return _tool_result(tool_use_id, f"{UNKNOWN_TOOL_PREFIX} {name}", True)

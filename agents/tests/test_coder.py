@@ -1,5 +1,8 @@
 import copy
+import subprocess
 from types import SimpleNamespace
+
+import pytest
 
 from agents.coder import CODER_SYSTEM, MAX_ROUNDS, MAX_TOKENS, StepResult, run_step
 from agents.coder_tools import CODER_TOOLS
@@ -196,3 +199,146 @@ def test_text_answer_continues_and_has_no_tool_use(tmp_path):
         "role": "user",
         "content": "Call a tool, or call finish to end the step.",
     }
+
+
+# Limits for one step
+
+def test_sixth_run_tests_call_is_refused_and_the_step_continues(tmp_path, monkeypatch):
+    work = make_work_copy(tmp_path)
+    started_runs = []
+
+    def fake_run(command, **kwargs):
+        started_runs.append(command)
+        return SimpleNamespace(stdout="1 passed", returncode=0)
+
+    monkeypatch.setattr("agents.coder_tools.subprocess.run", fake_run)
+    client, messages = make_client([
+        *[tool_response(tool_use(f"run{n}", "run_tests", {})) for n in range(1, 6)],
+        tool_response(
+            tool_use("run6", "run_tests", {}),
+            tool_use("later", "write_file", {"path": "quotes/calculator.py", "content": "x = 2"}),
+        ),
+        tool_response(tool_use("end", "finish", {"status": "done", "summary": "Ready."})),
+    ])
+
+    result = run_step(client, work, STEP)
+
+    assert len(started_runs) == 5
+    conversation = messages.saved_requests[-1]["messages"]
+    assert conversation[-3]["content"] == [{"type": "tool_result", "tool_use_id": "run5", "content": "1 passed"}]
+    assert conversation[-1]["content"] == [
+        {
+            "type": "tool_result",
+            "tool_use_id": "run6",
+            "content": "Test-run limit reached for this step.",
+            "is_error": True,
+        },
+        {
+            "type": "tool_result",
+            "tool_use_id": "later",
+            "content": "Skipped because an earlier tool call failed.",
+            "is_error": True,
+        },
+    ]
+    assert (work / "quotes" / "calculator.py").read_text() == "x = 1"
+    assert result == StepResult(status="done", reason=None, summary="Ready.", rounds=7)
+
+
+def bad_path_type(tool_id):
+    return tool_response(tool_use(tool_id, "read_file", {"path": 5}))
+
+
+def finish_done():
+    return tool_response(tool_use("end", "finish", {"status": "done", "summary": "Ready."}))
+
+
+def test_three_invalid_calls_in_a_row_end_the_step_with_error(tmp_path):
+    client, _ = make_client([
+        bad_path_type("t1"),
+        tool_response(tool_use("t2", "delete_file", {"path": "quotes/calculator.py"})),
+        tool_response(tool_use("t3", "finish", {"status": "maybe", "summary": "?"})),
+    ])
+
+    result = run_step(client, make_work_copy(tmp_path), STEP)
+
+    assert result == StepResult(status="error", reason="3 invalid tool calls in a row.", summary=None, rounds=3)
+
+
+@pytest.mark.parametrize("path", ["quotes/calculator.py", "../../.env"], ids=["valid call", "rejected path"])
+def test_a_well_formed_call_resets_the_invalid_count(tmp_path, path):
+    client, _ = make_client([
+        bad_path_type("t1"),
+        bad_path_type("t2"),
+        tool_response(tool_use("t3", "read_file", {"path": path})),
+        bad_path_type("t4"),
+        bad_path_type("t5"),
+        finish_done(),
+    ])
+
+    result = run_step(client, make_work_copy(tmp_path), STEP)
+
+    assert (result.status, result.rounds) == ("done", 6)
+
+
+def test_rejected_paths_are_not_invalid_calls(tmp_path):
+    rejected = [tool_response(tool_use(f"t{n}", "read_file", {"path": "../../.env"})) for n in range(3)]
+    client, _ = make_client([*rejected, finish_done()])
+
+    assert run_step(client, make_work_copy(tmp_path), STEP).status == "done"
+
+
+def test_a_file_that_looks_like_an_error_is_not_an_invalid_call(tmp_path):
+    work = make_work_copy(tmp_path)
+    (work / "notes.txt").write_text("Invalid tool input: this is only text in a file.")
+    reads = [tool_response(tool_use(f"t{n}", "read_file", {"path": "notes.txt"})) for n in range(3)]
+    client, _ = make_client([*reads, finish_done()])
+
+    assert run_step(client, work, STEP).status == "done"
+
+
+def test_a_new_step_starts_with_new_counts(tmp_path):
+    work = make_work_copy(tmp_path)
+    client, _ = make_client([
+        bad_path_type("t1"), bad_path_type("t2"), finish_done(),
+        bad_path_type("t3"), bad_path_type("t4"), finish_done(),
+    ])
+
+    assert run_step(client, work, STEP).status == "done"
+    assert run_step(client, work, STEP).status == "done"
+
+
+def always_time_out(command, **kwargs):
+    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+
+def test_two_test_timeouts_end_the_step_with_error(tmp_path, monkeypatch):
+    monkeypatch.setattr("agents.coder_tools.subprocess.run", always_time_out)
+    client, _ = make_client([
+        tool_response(tool_use("t1", "run_tests", {})),
+        tool_response(tool_use("t2", "read_file", {"path": "quotes/calculator.py"})),   # does not reset the count
+        tool_response(tool_use("t3", "run_tests", {})),
+    ])
+
+    result = run_step(client, make_work_copy(tmp_path), STEP)
+
+    assert result == StepResult(status="error", reason="2 test runs timed out.", summary=None, rounds=3)
+
+
+def test_one_test_timeout_does_not_end_the_step(tmp_path, monkeypatch):
+    monkeypatch.setattr("agents.coder_tools.subprocess.run", always_time_out)
+    client, _ = make_client([tool_response(tool_use("t1", "run_tests", {})), finish_done()])
+
+    assert run_step(client, make_work_copy(tmp_path), STEP).status == "done"
+
+
+def test_cut_off_answer_ends_the_step_with_error(tmp_path):
+    cut_off = tool_response(tool_use("t2", "write_file", {"path": "quotes/calculator.py", "content": "x ="}))
+    cut_off.stop_reason = "max_tokens"
+    work = make_work_copy(tmp_path)
+    client, _ = make_client([tool_response(tool_use("t1", "read_file", {"path": "quotes/calculator.py"})), cut_off])
+
+    result = run_step(client, work, STEP)
+
+    assert (result.status, result.rounds) == ("error", 2)
+    assert "cut off" in result.reason
+    assert (work / "quotes" / "calculator.py").read_text() == "x = 1"      # the cut-off call did not run
