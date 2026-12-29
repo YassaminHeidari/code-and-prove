@@ -132,9 +132,13 @@ def test_three_bad_plans_raise_plan_rejected_error(tmp_path):
         plan_with_retries("Add RESTAURANT", repo_root, ALLOWED, client=client)
 
 
-def test_missing_step_description_is_sent_back_and_retried(tmp_path):
+@pytest.mark.parametrize("description", [None, ""], ids=["missing", "empty"])
+def test_missing_or_empty_step_description_is_sent_back_and_retried(tmp_path, description):
     first = good_plan()
-    del first["steps"][0]["description"]
+    if description is None:
+        del first["steps"][0]["description"]
+    else:
+        first["steps"][0]["description"] = description
     prompts = []
     client = fake_client([first, good_plan()], prompts)
 
