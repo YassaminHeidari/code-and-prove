@@ -68,7 +68,10 @@ class LlmClient:
             request["system"] = system
 
         start = time.perf_counter()
-        message = self._sdk.messages.create(**request)
+        try:
+            message = self._sdk.messages.create(**request)
+        except anthropic.APIError as error:
+            raise LlmCallError(f"The API call failed: {error}") from error
         latency_ms = (time.perf_counter() - start) * 1000
         self._log_call(message, latency_ms)
 

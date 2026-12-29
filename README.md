@@ -84,6 +84,8 @@ The benchmark target is `quotes/calculator.py`: an insurance premium from busine
 
 Every hidden test file was checked against a reference solution: it fails on the unchanged code (except marked guard tests) and passes on a correct change.
 
+**Sandbox limitation:** the current runner keeps hidden test files outside the coder's work copy, but it does not isolate the model or test process from the host machine. Code running in the test process may still search the user's disk for hidden tests. Treat benchmark results as provisional until the runner uses an OS-level sandbox that blocks access to those files.
+
 ## Measured results
 
 13 live planner runs on the RESTAURANT task, model `claude-haiku-5-5`. Full tables are in `agents/notes/planner_prompt_draft.md`.

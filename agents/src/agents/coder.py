@@ -269,6 +269,14 @@ def _final_test_run(work_root: Path) -> tuple[str, str | None, dict | None]:
     except OSError as error:
         return "error", f"Could not start final visible test run: {error.strerror}", None
 
+    return evaluate_test_result(completed)
+
+
+def evaluate_test_result(
+    completed: subprocess.CompletedProcess,
+    test_kind: str = "visible",
+) -> tuple[str, str | None, dict]:
+    """Apply the same pass rule and count extraction to visible or hidden pytest output."""
     summary_pattern = re.compile(r"=+ .*\d+ \w+.* in [\d.]+s")
     summary = next(
         (line.strip() for line in reversed(completed.stdout.splitlines()) if summary_pattern.match(line)),
@@ -284,7 +292,7 @@ def _final_test_run(work_root: Path) -> tuple[str, str | None, dict | None]:
     }
     if completed.returncode != 0 or counts["passed"] < 1:
         reason = (
-            f"Final visible test run did not prove success: exit code {completed.returncode}, "
+            f"Final {test_kind} test run did not prove success: exit code {completed.returncode}, "
             f"{counts['passed']} tests passed."
         )
         return "tests_failed", reason, visible_tests

@@ -140,10 +140,17 @@ def shorten(output: str) -> str:
     return f"[The start of the output was cut.]\n{output[-MAX_TEST_OUTPUT_CHARS:]}"
 
 
-def run_test_suite(work_root: Path, timeout_seconds: float = 30.0) -> subprocess.CompletedProcess:
+def run_test_suite(
+    work_root: Path,
+    timeout_seconds: float = 30.0,
+    test_path: Path | None = None,
+) -> subprocess.CompletedProcess:
     """Run the fixed visible test command in the controlled test environment."""
+    command = [*TEST_COMMAND]
+    if test_path is not None:
+        command.append(str(test_path))
     return subprocess.run(
-        TEST_COMMAND,
+        command,
         cwd=work_root,
         env=_test_environment(),
         stdout=subprocess.PIPE,
