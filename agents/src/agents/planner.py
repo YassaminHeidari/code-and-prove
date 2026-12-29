@@ -115,6 +115,8 @@ def validate_plan(plan: dict, allowed_files: list[str], repo_root: str) -> list[
         problems.append("The plan has no steps.")
 
     for number, step in enumerate(steps, start=1):
+        if not step.get("description"):
+            problems.append(f"Step {number}: the description is missing or empty.")
         files = step.get("files", [])
 
         # Checks 2 and 5: allowed files, or new files in existing folders

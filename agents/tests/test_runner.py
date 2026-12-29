@@ -27,6 +27,14 @@ def tool_answer(name, tool_name, tool_input, stop_reason="tool_use"):
     )
 
 
+def text_answer(text):
+    return SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=text)],
+        stop_reason="end_turn",
+        usage=usage(),
+    )
+
+
 class FakeMessages:
     def __init__(self, answers):
         self.answers = list(answers)
@@ -228,6 +236,43 @@ def test_real_planner_rejection_uses_three_attempts_and_never_calls_coder(tmp_pa
     assert "no steps" in result.reason.lower()
     assert len(planner_messages.requests) == 3
     assert coder_messages.requests == []
+
+
+def test_planner_text_without_tool_returns_error_and_skips_coder(tmp_path):
+    repo, task_dir, work = setup_task(tmp_path, "def test_hidden(): assert True\n")
+    planner, coder, planner_messages, coder_messages = real_clients(
+        [text_answer("I cannot make a plan.")], [],
+    )
+
+    result = run_task(planner, coder, task_dir, repo, work)
+
+    assert result.status == "error"
+    assert result.reason
+    assert len(planner_messages.requests) == 1
+    assert coder_messages.requests == []
+
+
+def test_missing_step_description_causes_planner_retry(tmp_path):
+    repo, task_dir, work = setup_task(
+        tmp_path,
+        "from app import answer\ndef test_hidden_answer(): assert answer() == 42\n",
+    )
+    missing_description = valid_plan()
+    del missing_description["steps"][0]["description"]
+    planner, coder, planner_messages, coder_messages = real_clients(
+        [
+            tool_answer("planner-bad", submit_plan_tool["name"], missing_description),
+            tool_answer("planner-good", submit_plan_tool["name"], valid_plan()),
+        ],
+        coder_write_and_finish(),
+    )
+
+    result = run_task(planner, coder, task_dir, repo, work)
+
+    assert result.passed is True
+    assert len(planner_messages.requests) == 2
+    assert "description is missing or empty" in planner_messages.requests[1]["messages"][0]["content"]
+    assert len(coder_messages.requests) == 2
 
 
 @pytest.mark.parametrize("planner_answer, expected_reason", [

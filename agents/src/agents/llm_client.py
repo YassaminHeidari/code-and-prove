@@ -81,7 +81,7 @@ class LlmClient:
         for block in message.content:
             if block.type == "tool_use" and block.name == tool["name"]:
                 return block.input
-        raise ValueError(f"Claude did not call the {tool['name']} tool.")
+        raise LlmCallError(f"Claude did not call the {tool['name']} tool.")
 
     def ask(self, prompt: str, max_tokens: int = 1000, system: str | None = None) -> LlmResult:
         request = {

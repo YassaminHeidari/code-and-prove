@@ -31,7 +31,7 @@ def test_ask_with_tool_forces_the_tool():
 
 def test_ask_with_tool_raises_when_no_tool_call():
     client, _ = make_client(fake_response("I will not use the tool"))
-    with pytest.raises(ValueError):
+    with pytest.raises(LlmCallError):
         client.ask_with_tool("Plan it", PLAN_TOOL)
 
 

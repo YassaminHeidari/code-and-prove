@@ -132,6 +132,19 @@ def test_three_bad_plans_raise_plan_rejected_error(tmp_path):
         plan_with_retries("Add RESTAURANT", repo_root, ALLOWED, client=client)
 
 
+def test_missing_step_description_is_sent_back_and_retried(tmp_path):
+    first = good_plan()
+    del first["steps"][0]["description"]
+    prompts = []
+    client = fake_client([first, good_plan()], prompts)
+
+    plan = plan_with_retries("Add RESTAURANT", make_repo(tmp_path), ALLOWED, client=client)
+
+    assert plan == good_plan()
+    assert len(prompts) == 2
+    assert "Step 1: the description is missing or empty." in prompts[1]
+
+
 # Check 5: new files, missing folders and canonical paths
 
 def plan_with_files(*files):
