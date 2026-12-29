@@ -167,6 +167,8 @@ def plan_with_retries(task, repo_root, repo_files, client: LlmClient | None = No
                          previous_plan=previous_plan, problems=problems)
         problems = validate_plan(plan, repo_files, repo_root)
         logger.info("Planner attempt %d of %d: %d problems", attempt + 1, max_attempts, len(problems))
+        for problem in problems:
+            logger.info("Planner problem: %r", problem)    # %r keeps a line break in a path on one line
         if not problems:
             return with_canonical_paths(plan)
         previous_plan = plan

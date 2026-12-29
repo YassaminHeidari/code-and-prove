@@ -1,6 +1,7 @@
 """Run one named benchmark task with live planner and coder clients."""
 
 import argparse
+import json
 import logging
 from pathlib import Path
 import tempfile
@@ -42,7 +43,7 @@ def print_test_run(label: str, test_run: dict | None) -> None:
         return
     counts = {key: value for key, value in test_run.items() if key != "output"}
     print(f"{label} tests: {counts}")
-    if test_run["exit_code"] != 0:
+    if test_run["exit_code"] != 0 or test_run["passed"] == 0:    # the opposite of the pass rule
         print(test_run.get("output", ""))
 
 
@@ -50,6 +51,8 @@ def print_result(result: TaskResult, work_root: Path) -> None:
     print(f"Task: {result.task_name}")
     print(f"Status: {result.status}")
     print(f"Reason: {result.reason or '(none)'}")
+    if result.plan is not None:
+        print(f"Plan:\n{json.dumps(result.plan, indent=2)}")
     if result.coder_result is not None:
         coder_result: CoderResult = result.coder_result
         print(f"Changed files: {coder_result.changed_files}")

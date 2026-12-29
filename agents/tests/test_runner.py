@@ -152,6 +152,7 @@ def test_coder_abort_skips_hidden_test_run(tmp_path, monkeypatch):
 
     assert result.status == "aborted"
     assert result.coder_result is aborted
+    assert result.plan == {"steps": []}
     assert result.passed is False
     assert hidden_runs == []
 
@@ -196,6 +197,7 @@ def test_full_run_uses_task_text_and_separate_planner_and_coder_clients(tmp_path
 
     assert result.passed is True
     assert result.coder_result.changed_files == ["app.py"]
+    assert result.plan == valid_plan()
     assert "Check the answer." in planner_messages.requests[0]["messages"][0]["content"]
     assert len(planner_messages.requests) == 1
     assert len(coder_messages.requests) == 2
@@ -233,6 +235,7 @@ def test_real_planner_rejection_uses_three_attempts_and_never_calls_coder(tmp_pa
     result = run_task(planner, coder, task_dir, repo, work)
 
     assert result.status == "plan_rejected"
+    assert result.plan is None
     assert "no steps" in result.reason.lower()
     assert len(planner_messages.requests) == 3
     assert coder_messages.requests == []
@@ -314,3 +317,4 @@ def test_hidden_test_timeout_returns_error(tmp_path, monkeypatch):
     assert result.status == "error"
     assert result.passed is False
     assert result.reason == "Hidden test run timed out."
+    assert result.plan == {"steps": []}

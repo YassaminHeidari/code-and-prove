@@ -122,3 +122,20 @@ def test_print_result_shows_failed_visible_tests(tmp_path, capsys):
     printed = capsys.readouterr().out
     assert "visible failure" in printed
     assert "Hidden tests: (not run)" in printed
+
+
+def test_print_result_shows_the_plan_only_when_there_is_one(tmp_path, capsys):
+    plan = {"spec": "Add RESTAURANT.", "steps": []}
+    try_runner.print_result(TaskResult("001-example", "aborted", None, None, False, plan=plan), tmp_path)
+    assert 'Plan:\n{\n  "spec": "Add RESTAURANT.",\n  "steps": []\n}\n' in capsys.readouterr().out
+
+    try_runner.print_result(TaskResult("001-example", "plan_rejected", None, None, False), tmp_path)
+    assert "Plan:" not in capsys.readouterr().out
+
+
+def test_print_test_run_shows_the_output_when_no_test_passed(capsys):
+    only_skipped = {"exit_code": 0, "passed": 0, "skipped": 2, "output": "2 skipped in 0.01s"}
+
+    try_runner.print_test_run("Visible", only_skipped)
+
+    assert "2 skipped in 0.01s" in capsys.readouterr().out

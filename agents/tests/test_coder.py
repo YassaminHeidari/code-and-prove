@@ -1,4 +1,5 @@
 import copy
+import logging
 import subprocess
 from types import SimpleNamespace
 
@@ -275,6 +276,44 @@ def test_finish_must_be_the_last_call(tmp_path):
     assert [(item["tool_use_id"], item["is_error"]) for item in tool_results] == [("early", True), ("late", True)]
     assert "finish must be the last call" in tool_results[0]["content"]
     assert (work / "quotes" / "calculator.py").read_text() == "x = 1"
+
+
+def tool_log_lines(caplog):
+    return [record.getMessage() for record in caplog.records if record.name == "agents.coder"]
+
+
+def test_each_tool_call_is_logged_without_file_content(tmp_path, caplog):
+    client, _ = make_client([
+        tool_response(
+            tool_use("t1", "write_file", {"path": "quotes/calculator.py", "content": "SECRET_CONTENT = 1"}),
+            tool_use("t2", "read_file", {"path": "../x"}),      # rejected
+            tool_use("t3", "run_tests", {}),                    # skipped
+        ),
+        tool_response(tool_use("t4", "finish", {"status": "done", "summary": "Ready."})),
+    ])
+
+    with caplog.at_level(logging.INFO):
+        run_step(client, make_work_copy(tmp_path), STEP)
+
+    assert tool_log_lines(caplog) == [
+        "tool='write_file' path='quotes/calculator.py' is_error=False",
+        "tool='read_file' path='../x' is_error=True",
+        "tool='run_tests' path=None is_error=True",
+        "tool='finish' path=None is_error=False",
+    ]
+    assert "SECRET_CONTENT" not in caplog.text
+
+
+def test_a_tool_call_with_a_wrong_input_type_is_logged(tmp_path, caplog):
+    client, _ = make_client([
+        tool_response(tool_use("t1", "read_file", "not a dict")),
+        tool_response(tool_use("t2", "finish", {"status": "done", "summary": "Ready."})),
+    ])
+
+    with caplog.at_level(logging.INFO):
+        run_step(client, make_work_copy(tmp_path), STEP)
+
+    assert tool_log_lines(caplog)[0] == "tool='read_file' path=None is_error=True"
 
 
 def bad_path_type(tool_id):

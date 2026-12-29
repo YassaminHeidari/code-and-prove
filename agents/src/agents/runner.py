@@ -19,6 +19,7 @@ class TaskResult:
     hidden_tests: dict | None
     passed: bool
     reason: str | None = None
+    plan: dict | None = None    # the accepted plan, or None if there is none
 
 
 def run_task(
@@ -55,17 +56,18 @@ def run_task(
             None,
             False,
             coder_result.reason,
+            plan=plan,
         )
 
     hidden_test = task_dir / "hidden_test.py"
     if not hidden_test.is_file():
-        return TaskResult(task_name, "error", coder_result, None, False, "Hidden test file not found.")
+        return TaskResult(task_name, "error", coder_result, None, False, "Hidden test file not found.", plan=plan)
     try:
         completed = run_test_suite(work_root, test_path=hidden_test)
     except subprocess.TimeoutExpired:
-        return TaskResult(task_name, "error", coder_result, None, False, "Hidden test run timed out.")
+        return TaskResult(task_name, "error", coder_result, None, False, "Hidden test run timed out.", plan=plan)
     except OSError as error:
-        return TaskResult(task_name, "error", coder_result, None, False, f"Could not start hidden tests: {error}")
+        return TaskResult(task_name, "error", coder_result, None, False, f"Could not start hidden tests: {error}", plan=plan)
 
     status, reason, hidden_tests = evaluate_test_result(completed, test_kind="hidden")
     passed = status == "done"
@@ -76,4 +78,5 @@ def run_task(
         hidden_tests,
         passed,
         reason,
+        plan=plan,
     )

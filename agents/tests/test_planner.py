@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 
 from types import SimpleNamespace
@@ -147,6 +149,23 @@ def test_missing_or_empty_step_description_is_sent_back_and_retried(tmp_path, de
     assert plan == good_plan()
     assert len(prompts) == 2
     assert "Step 1: the description is missing or empty." in prompts[1]
+
+
+def test_each_gate_problem_is_logged(tmp_path, caplog):
+    first = bad_plan()                              # problem: code change without tests
+    first["steps"][0]["description"] = ""           # second problem
+    client = fake_client([first, good_plan()], [])
+
+    with caplog.at_level(logging.INFO, logger="agents.planner"):
+        plan_with_retries("Add RESTAURANT", make_repo(tmp_path), ALLOWED, client=client)
+
+    messages = [record.getMessage() for record in caplog.records if record.name == "agents.planner"]
+    assert messages == [
+        "Planner attempt 1 of 3: 2 problems",
+        "Planner problem: 'Step 1: the description is missing or empty.'",
+        "Planner problem: 'Step 1: it changes code but lists no tests.'",
+        "Planner attempt 2 of 3: 0 problems",
+    ]
 
 
 # Check 5: new files, missing folders and canonical paths

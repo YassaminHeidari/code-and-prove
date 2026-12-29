@@ -1,6 +1,7 @@
 """The tool loop for one plan step (section 3 of the coder design note)."""
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 import subprocess
 import re
@@ -16,6 +17,8 @@ from agents.coder_tools import (
 )
 from agents.llm_client import LlmCallError, LlmClient, TruncatedResponseError
 from agents.work_copy import changed_files, make_work_copy, needs_review
+
+logger = logging.getLogger(__name__)
 
 MAX_ROUNDS = 15
 MAX_TEST_RUNS = 5
@@ -127,6 +130,12 @@ def _error_result(tool_use_id: str, message: str) -> dict:
     return {"type": "tool_result", "tool_use_id": tool_use_id, "content": message, "is_error": True}
 
 
+def _log_tool_call(call, result: dict) -> None:
+    """Log one call without its content. %r keeps a line break in a model value on one line."""
+    path = call.input.get("path") if isinstance(call.input, dict) else None
+    logger.info("tool=%r path=%r is_error=%s", call.name, path, result.get("is_error", False))
+
+
 def _run_one_call(work_root: Path, call, allowed_files: list[str], counters: StepCounters) -> dict:
     """Run one call, or refuse it if the step has no test runs left."""
     if call.name == "run_tests":
@@ -146,7 +155,9 @@ def _run_tool_calls(
     failed = False
     for call in tool_calls:
         if failed:
-            results.append(_error_result(call.id, "Skipped because an earlier tool call failed."))
+            result = _error_result(call.id, "Skipped because an earlier tool call failed.")
+            results.append(result)
+            _log_tool_call(call, result)
             continue
 
         if call.name == "finish" and call is not tool_calls[-1]:
@@ -154,6 +165,7 @@ def _run_tool_calls(
         else:
             result = _run_one_call(work_root, call, allowed_files, counters)
         results.append(result)
+        _log_tool_call(call, result)
         counters.record(result)
         failed = result.get("is_error", False)
         if call.name == "finish" and not failed:
