@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -198,6 +199,47 @@ def test_existing_file_outside_allowed_list_is_a_problem(tmp_path):
     assert len(problems) == 1
     assert "quotes/secret.py" in problems[0]
     assert "not in the allowed files" in problems[0]
+
+
+def test_protected_path_is_rejected_even_when_it_is_allowed(tmp_path):
+    plan = plan_with_files(".github/workflows/ci.yml", "tests/test_calculator.py")
+    allowed = [*ALLOWED, ".github/workflows/ci.yml"]
+
+    problems = validate_plan(plan, allowed, make_repo(tmp_path))
+
+    assert len(problems) == 1
+    assert ".github/workflows/ci.yml" in problems[0]
+    assert "Protected paths cannot be changed" in problems[0]
+
+
+def test_new_protected_file_in_existing_folder_is_rejected(tmp_path):
+    repo_root = make_repo(tmp_path)
+    (Path(repo_root) / ".github" / "workflows").mkdir(parents=True)
+    plan = plan_with_files(".github/workflows/new.yml", "tests/test_calculator.py")
+
+    problems = validate_plan(plan, ALLOWED, repo_root)
+
+    assert len(problems) == 1
+    assert ".github/workflows/new.yml" in problems[0]
+    assert "Protected paths cannot be changed" in problems[0]
+
+
+def test_only_protected_file_does_not_add_missing_tests_problem(tmp_path):
+    plan = plan_with_files(".github/workflows/ci.yml")
+    plan["steps"][0]["tests"] = []
+
+    problems = validate_plan(plan, [*ALLOWED, ".github/workflows/ci.yml"], make_repo(tmp_path))
+
+    assert len(problems) == 1
+    assert ".github/workflows/ci.yml" in problems[0]
+    assert "Protected paths cannot be changed" in problems[0]
+
+
+def test_github_codeowners_file_is_not_protected(tmp_path):
+    plan = plan_with_files(".github/CODEOWNERS", "tests/test_calculator.py")
+    allowed = [*ALLOWED, ".github/CODEOWNERS"]
+
+    assert validate_plan(plan, allowed, make_repo(tmp_path)) == []
 
 
 def test_folder_in_files_is_a_problem(tmp_path):

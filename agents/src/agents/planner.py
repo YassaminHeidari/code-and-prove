@@ -1,6 +1,6 @@
 import copy
 import json
-from agents.coder_paths import PathRejectedError, check_path_shape
+from agents.coder_paths import PathRejectedError, check_path_shape, is_protected
 from agents.llm_client import LlmClient
 from pathlib import Path
 import logging
@@ -123,9 +123,13 @@ def validate_plan(plan: dict, allowed_files: list[str], repo_root: str) -> list[
         canonical_files = []
         for path in files:
             try:
-                canonical_path = str(check_path_shape(path))
+                relative = check_path_shape(path)
+                canonical_path = str(relative)
             except PathRejectedError as error:
                 problems.append(f"Step {number}: {error}")
+                continue
+            if is_protected(relative):
+                problems.append(f"Step {number}: Protected paths cannot be changed: '{canonical_path}'.")
                 continue
             canonical_files.append(canonical_path)
             if canonical_path in allowed_files:
