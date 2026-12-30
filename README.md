@@ -86,6 +86,8 @@ Every hidden test file was checked against a reference solution: it fails on the
 
 **Sandbox limitation:** the current runner keeps hidden test files outside the coder's work copy, but it does not isolate the model or test process from the host machine. Code running in the test process may still search the user's disk for hidden tests. Treat benchmark results as provisional until the runner uses an OS-level sandbox that blocks access to those files.
 
+**Test integrity limitation:** the coder can change product code that runs in the same process as pytest. That code may affect pytest's result, and an OS sandbox alone does not prevent this. The runner marks changes to pytest settings for review, and the judge can inspect the diff. A full fix requires running product code and tests in separate processes with a trustworthy verification boundary.
+
 ## Measured results
 
 13 live planner runs on the RESTAURANT task, model `claude-haiku-5-5`. Full tables are in `agents/notes/planner_prompt_draft.md`.

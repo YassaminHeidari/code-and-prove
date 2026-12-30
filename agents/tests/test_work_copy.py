@@ -229,6 +229,31 @@ def test_needs_review_allows_new_test_file(tmp_path):
     assert needs_review(repo, work) is False
 
 
+def test_needs_review_flags_new_conftest(tmp_path):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / "conftest.py").write_text("def pytest_collection_modifyitems(items): pass\n")
+
+    assert needs_review(repo, work) is True
+
+
+def test_needs_review_flags_changed_pyproject(tmp_path):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text("[tool.pytest.ini_options]\naddopts = ''\n")
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / "pyproject.toml").write_text("[tool.pytest.ini_options]\naddopts = '-q'\n")
+
+    assert needs_review(repo, work) is True
+
+
 @pytest.mark.parametrize("path", [
     "tests/calculator.py",
     "package/tests/fixtures.py",
