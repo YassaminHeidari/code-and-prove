@@ -212,6 +212,17 @@ def test_protected_path_is_rejected_even_when_it_is_allowed(tmp_path):
     assert "Protected paths cannot be changed" in problems[0]
 
 
+def test_protected_path_check_ignores_upper_and_lower_case(tmp_path):
+    path = ".GitHub/Workflows/ci.yml"
+    plan = plan_with_files(path, "tests/test_calculator.py")
+
+    problems = validate_plan(plan, [*ALLOWED, path], make_repo(tmp_path))
+
+    assert len(problems) == 1
+    assert path in problems[0]
+    assert "Protected paths cannot be changed" in problems[0]
+
+
 def test_new_protected_file_in_existing_folder_is_rejected(tmp_path):
     repo_root = make_repo(tmp_path)
     (Path(repo_root) / ".github" / "workflows").mkdir(parents=True)
