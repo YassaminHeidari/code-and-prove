@@ -10,7 +10,10 @@ from pathlib import Path
 
 from agents.coder_paths import PathRejectedError, check_readable, write_text_safely
 
-TEST_COMMAND = [sys.executable, "-P", "-m", "pytest", "-p", "no:cacheprovider"]
+# -P keeps the work copy off the search path while Python imports the real pytest, so a local
+# pytest.py cannot replace it. After that, the tests need the work copy to import the product code.
+START_PYTEST = "import os, sys, pytest; sys.path.insert(0, os.getcwd()); sys.exit(pytest.main())"
+TEST_COMMAND = [sys.executable, "-P", "-c", START_PYTEST, "-p", "no:cacheprovider"]
 MAX_TEST_OUTPUT_CHARS = 10_000
 
 # The coder loop recognizes these messages to count invalid calls and timeouts.
@@ -146,7 +149,7 @@ def run_test_suite(
     test_path: Path | None = None,
 ) -> subprocess.CompletedProcess:
     """Run the fixed visible test command in the controlled test environment."""
-    command = [*TEST_COMMAND, "-o", f"pythonpath={work_root}"]
+    command = [*TEST_COMMAND]
     if test_path is not None:
         command.append(str(test_path))
     return subprocess.run(

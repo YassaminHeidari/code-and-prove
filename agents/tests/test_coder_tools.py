@@ -1,4 +1,5 @@
 import errno
+from pathlib import Path
 
 import pytest
 
@@ -202,12 +203,51 @@ def test_fake_pytest_module_in_work_copy_does_not_shadow_pytest(tmp_path):
     assert "1 passed" in result["content"]
 
 
+def test_run_tests_works_when_the_work_path_has_a_space(tmp_path):
+    folder = tmp_path / "Claude Apps"
+    folder.mkdir()
+    work = make_work_copy(folder)
+    add_test_file(work, "from quotes.calculator import x\ndef test_x(): assert x == 1\n")
+
+    result = run_tool(work, "run_tests", {})
+
+    assert "Exit code: 0" in result["content"]
+    assert "1 passed" in result["content"]
+
+
+def test_run_tests_works_with_a_relative_work_root(tmp_path, monkeypatch):
+    work = make_work_copy(tmp_path)
+    add_test_file(work, "from quotes.calculator import x\ndef test_x(): assert x == 1\n")
+    monkeypatch.chdir(tmp_path)
+
+    result = run_tool(Path("work"), "run_tests", {})
+
+    assert "Exit code: 0" in result["content"]
+    assert "1 passed" in result["content"]
+
+
+def test_run_tests_keeps_the_pythonpath_of_the_repo(tmp_path):
+    work = make_work_copy(tmp_path)
+    (work / "src").mkdir()
+    (work / "src" / "rates.py").write_text("rate = 2\n")
+    (work / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["src"]\n')
+    # One import needs the repo's own setting, the other needs the root of the work copy
+    add_test_file(work, "from quotes.calculator import x\nfrom rates import rate\n"
+                        "def test_both(): assert x + rate == 3\n")
+
+    result = run_tool(work, "run_tests", {})
+
+    assert "Exit code: 0" in result["content"]
+    assert "1 passed" in result["content"]
+
+
 def test_run_tests_reports_a_failure(tmp_path):
     work = make_work_copy(tmp_path)
     add_test_file(work, "from quotes.calculator import x\ndef test_x(): assert x == 2\n")
     result = run_tool(work, "run_tests", {})
     assert "is_error" not in result       # the tool worked; the failure is its answer
     assert "1 failed" in result["content"]
+    assert "Exit code: 1" in result["content"]      # the pass rule needs the real exit code
 
 
 def test_run_tests_timeout_is_error(tmp_path):
