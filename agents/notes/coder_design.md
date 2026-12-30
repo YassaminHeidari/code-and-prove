@@ -25,7 +25,7 @@ The coder turns one accepted plan (from `plan_with_retries`) into code changes i
 - `changed_files`: computed by comparing the work copy with the original repo, not from the model's summary or tool history. When a later step fails, it includes the earlier steps' changes.
 - `visible_tests`: passed and failed counts, and the failure summary, from the orchestrator's final test run
 - `coverage`: test coverage, only when the status is `done`
-- `needs_review`: `True` if existing test lines were changed or deleted
+- `needs_review`: `True` if existing test lines were changed or deleted, or if a test settings file is new, changed or deleted
 - `rounds`: rounds per step
 - `input_tokens`, `output_tokens`: totals over all steps and rounds
 
@@ -105,7 +105,7 @@ For each step:
 
 7. **`run_tests` runs one fixed command,** with a timeout. Later: no network in the sandbox.
 
-8. **Test edits are marked, not blocked:** the coder may add tests. If it changes or deletes existing test lines, `needs_review` is `True`, and the result cannot be accepted without a human review.
+8. **Test edits are marked, not blocked:** the coder may add tests. If it changes or deletes existing test lines, or adds, changes or deletes a test settings file (`conftest.py`, `pyproject.toml`, `pytest.ini` and similar), `needs_review` is `True`, and the result cannot be accepted without a human review.
 
 ## 5. Model and cost
 

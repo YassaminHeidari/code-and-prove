@@ -4,7 +4,12 @@ from shutil import copytree, ignore_patterns
 
 
 IGNORED_NAMES = {".git", "__pycache__", ".env", ".venv", ".pytest_cache"}
-TEST_SETTINGS_FILES = {"conftest.py", "pyproject.toml", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"}
+TEST_SETTINGS_FILES = {
+    "conftest.py", "pyproject.toml", "pytest.ini", ".pytest.ini",
+    "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg",
+}
+
+
 def make_work_copy(repo_root: Path, target: Path) -> Path:
     if target.exists():
         raise FileExistsError(f"Target path {target} already exists.")
@@ -50,7 +55,8 @@ def _is_test_settings_file(path: str) -> bool:
 
 
 def needs_review(original: Path, work_copy: Path) -> bool:
-    """Return True when an existing test line was changed or deleted."""
+    """Return True when an existing test line was changed or deleted,
+    or when a test settings file is new, changed or deleted."""
     before = _files(original)
     after = _files(work_copy)
     for relative in before.keys() | after.keys():

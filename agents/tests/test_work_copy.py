@@ -229,16 +229,43 @@ def test_needs_review_allows_new_test_file(tmp_path):
     assert needs_review(repo, work) is False
 
 
-def test_needs_review_flags_new_conftest(tmp_path):
+@pytest.mark.parametrize("name", [
+    "conftest.py",
+    "Conftest.py",            # some file systems ignore upper and lower case
+    "tests/conftest.py",      # pytest also reads conftest.py in subfolders
+    "pyproject.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "tox.ini",
+    "setup.cfg",
+])
+def test_needs_review_flags_a_new_test_settings_file(tmp_path, name):
+    from agents.work_copy import make_work_copy, needs_review
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    work = tmp_path / "work"
+    make_work_copy(repo, work)
+    (work / name).write_text("# new settings\n")
+
+    assert needs_review(repo, work) is True
+
+
+def test_needs_review_ignores_unchanged_test_settings(tmp_path):
     from agents.work_copy import make_work_copy, needs_review
 
     repo = tmp_path / "repo"
     repo.mkdir()
+    (repo / "pyproject.toml").write_text("[tool.pytest.ini_options]\naddopts = ''\n")
+    (repo / "conftest.py").write_text("# settings\n")
+    (repo / "app.py").write_text("x = 1\n")
     work = tmp_path / "work"
     make_work_copy(repo, work)
-    (work / "conftest.py").write_text("def pytest_collection_modifyitems(items): pass\n")
+    (work / "app.py").write_text("x = 2\n")      # a normal code change
 
-    assert needs_review(repo, work) is True
+    assert needs_review(repo, work) is False
 
 
 def test_needs_review_flags_changed_pyproject(tmp_path):
