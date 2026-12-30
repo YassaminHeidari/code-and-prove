@@ -10,7 +10,7 @@ from pathlib import Path
 
 from agents.coder_paths import PathRejectedError, check_readable, write_text_safely
 
-TEST_COMMAND = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider"]
+TEST_COMMAND = [sys.executable, "-P", "-m", "pytest", "-p", "no:cacheprovider"]
 MAX_TEST_OUTPUT_CHARS = 10_000
 
 # The coder loop recognizes these messages to count invalid calls and timeouts.
@@ -146,7 +146,7 @@ def run_test_suite(
     test_path: Path | None = None,
 ) -> subprocess.CompletedProcess:
     """Run the fixed visible test command in the controlled test environment."""
-    command = [*TEST_COMMAND]
+    command = [*TEST_COMMAND, "-o", f"pythonpath={work_root}"]
     if test_path is not None:
         command.append(str(test_path))
     return subprocess.run(

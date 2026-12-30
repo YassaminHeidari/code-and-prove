@@ -190,6 +190,18 @@ def test_run_tests_reports_a_pass(tmp_path):
     assert "1 passed" in result["content"]
 
 
+def test_fake_pytest_module_in_work_copy_does_not_shadow_pytest(tmp_path):
+    work = make_work_copy(tmp_path)
+    (work / "pytest.py").write_text("raise SystemExit(23)\n")
+    add_test_file(work, "from quotes.calculator import x\ndef test_x(): assert x == 1\n")
+
+    result = run_tool(work, "run_tests", {})
+
+    assert "is_error" not in result
+    assert "Exit code: 0" in result["content"]
+    assert "1 passed" in result["content"]
+
+
 def test_run_tests_reports_a_failure(tmp_path):
     work = make_work_copy(tmp_path)
     add_test_file(work, "from quotes.calculator import x\ndef test_x(): assert x == 2\n")
